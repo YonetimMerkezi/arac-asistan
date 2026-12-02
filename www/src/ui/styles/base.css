@@ -422,3 +422,53 @@
 .sda-nav-btn .sda-icon {
   font-size: 22px !important;
 }
+
+
+/* --- Panel: gösterge kartları ve bağlantı rozeti --- */
+.sda-gauge-card {
+  background: linear-gradient(155deg, var(--sda-bg-elevated), var(--sda-bg-surface));
+  border-radius: var(--sda-radius-lg);
+  padding: var(--sda-space-4) var(--sda-space-3) var(--sda-space-3);
+  position: relative;
+}
+.sda-gauge-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(120% 70% at 50% 0%, var(--sda-accent-soft), transparent 62%);
+  opacity: .55;
+}
+.sda-gauge-card > * { position: relative; }
+
+.sda-conn-chip {
+  --tone: var(--sda-text-faint);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 6px 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--sda-hairline);
+  background: var(--sda-bg-surface);
+  font-size: .78rem;
+  color: var(--sda-text-primary);
+}
+.sda-conn-chip[data-tone="ok"] { --tone: var(--sda-success); }
+.sda-conn-chip[data-tone="warn"] { --tone: var(--sda-warning); }
+.sda-conn-chip[data-tone="busy"] { --tone: var(--sda-accent); }
+.sda-conn-chip__dot {
+  width: 9px; height: 9px; border-radius: 50%; flex: none;
+  background: var(--tone);
+  box-shadow: 0 0 8px var(--tone);
+}
+.sda-conn-chip[data-tone="busy"] .sda-conn-chip__dot { animation: sda-chip-pulse 1.1s ease-in-out infinite; }
+@keyframes sda-chip-pulse { 50% { opacity: .35; transform: scale(.8); } }
+.sda-conn-chip__btn {
+  border: none; border-radius: 999px; padding: 5px 12px;
+  background: var(--sda-accent-soft); color: var(--sda-accent);
+  font-size: .74rem; font-weight: 700; cursor: pointer;
+}
+.sda-conn-chip__btn[hidden] { display: none; }
+.sda-conn-chip > span:nth-child(2) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 4px; }

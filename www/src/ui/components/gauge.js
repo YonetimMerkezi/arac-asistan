@@ -1,27 +1,36 @@
 /**
  * gauge.js
  * ---------------------------------------------------------------------------
- * Smart Drive AI - OBD gösterge bileşeni.
+ * Smart Drive AI - OBD gösterge bileşeni (<sda-gauge>).
  *
- * Tasarımlar:
- *   analog-classic : Klasik otomobil kadranı + ibre + ölçek
- *   analog-modern  : Modern yarım kadran + temiz ibre
- *   digital-card   : Dijital ekran kartı
- *   digital-modern : Dijital + dairesel ilerleme
- *   hybrid         : Kadran + büyük dijital okuma
- *   compact        : Kompakt bar + dijital değer
+ * Tasarımlar (kayıtlı kullanıcı seçimleriyle uyumlu, adlar değişmedi):
+ *   analog-classic : Çerçeveli klasik kadran + sivri ibre + ölçek
+ *   analog-modern  : Parlayan degrade yay + ince ölçek + büyük okuma
+ *   digital-card   : Dijital kart + alt ilerleme çubuğu
+ *   digital-modern : Dairesel degrade halka + dijital okuma
+ *   hybrid         : İnce yay + ibre + büyük dijital okuma
+ *   compact        : Kompakt satır + degrade çubuk
  *
- * Eski kayıtlar:
- *   arc -> analog-modern
- *   needle -> analog-classic
- *   digital -> digital-card
- *   bar -> compact
+ * Eski kayıtlar: arc -> analog-modern, needle -> analog-classic,
+ *                digital -> digital-card, bar -> compact
+ *
+ * Özellikler:
+ *  - Yapı yalnızca ölçek/stil değişince yeniden kurulur; değer değişince
+ *    ibre/yay/sayı AKICI biçimde animasyonla (rAF) güncellenir.
+ *  - Tehlike eşiği ölçek üzerinde kırmızı bölge olarak gösterilir.
+ *  - state="nodata" → değer "--" ve boş yay; state="stale" → soluk gösterim
+ *    (veri bir süredir gelmiyor); aksi halde canlı.
+ *
+ * Öznitelikler: value, min, max, label, unit, size(sm|md|lg), variant,
+ *               danger-above, color-hue, state(live|stale|nodata)
  * ---------------------------------------------------------------------------
  */
 
 const ARC_DEGREES = 270;
 const ARC_START_DEGREE = 135;
 const DEFAULT_TICK_COUNT = 9;
+const ANIMATION_MS = 380;
+const C = { cx: 80, cy: 80, r: 61 };
 
 const LEGACY_ALIASES = {
   arc: 'analog-modern',
@@ -31,94 +40,322 @@ const LEGACY_ALIASES = {
 };
 
 const VALID_VARIANTS = new Set([
-  'analog-classic',
-  'analog-modern',
-  'digital-card',
-  'digital-modern',
-  'hybrid',
-  'compact',
+  'analog-classic', 'analog-modern', 'digital-card', 'digital-modern', 'hybrid', 'compact',
 ]);
+
+let gaugeInstanceCounter = 0;
 
 function normalizeVariant(value) {
   const v = LEGACY_ALIASES[value] ?? value;
   return VALID_VARIANTS.has(v) ? v : 'analog-modern';
 }
 
-function pointOnCircle(cx, cy, radius, angleDeg) {
-  const angle = (angleDeg * Math.PI) / 180;
-  return { x: cx + radius * Math.cos(angle), y: cy + radius * Math.sin(angle) };
+function point(radius, angleDeg, cx = C.cx, cy = C.cy) {
+  const a = (angleDeg * Math.PI) / 180;
+  return { x: cx + radius * Math.cos(a), y: cy + radius * Math.sin(a) };
 }
 
-function buildArcPath(cx, cy, radius, fraction) {
-  const safe = Math.max(0, Math.min(1, fraction));
-  const sweep = ARC_DEGREES * safe;
-  if (sweep <= 0.001) return '';
-  const start = pointOnCircle(cx, cy, radius, ARC_START_DEGREE);
-  const end = pointOnCircle(cx, cy, radius, ARC_START_DEGREE + sweep);
-  const largeArc = sweep > 180 ? 1 : 0;
-  return `M ${start.x} ${start.y} A ${radius} ${radius} 0 ${largeArc} 1 ${end.x} ${end.y}`;
+/** Ölçek üzerinde f0..f1 (0..1) aralığındaki yay yolu. */
+function arcBetween(radius, f0, f1) {
+  const a0 = Math.max(0, Math.min(1, f0));
+  const a1 = Math.max(0, Math.min(1, f1));
+  const sweep = ARC_DEGREES * (a1 - a0);
+  if (sweep <= 0.01) return '';
+  const s = point(radius, ARC_START_DEGREE + ARC_DEGREES * a0);
+  const e = point(radius, ARC_START_DEGREE + ARC_DEGREES * a1);
+  return `M ${s.x.toFixed(2)} ${s.y.toFixed(2)} A ${radius} ${radius} 0 ${sweep > 180 ? 1 : 0} 1 ${e.x.toFixed(2)} ${e.y.toFixed(2)}`;
 }
+
+const escapeHtml = (value) => String(value)
+  .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+  .replaceAll('"', '&quot;').replaceAll("'", '&#039;');
+
+const easeOutCubic = (t) => 1 - (1 - t) ** 3;
 
 export class SdaGauge extends HTMLElement {
   static get observedAttributes() {
-    return ['value', 'min', 'max', 'label', 'unit', 'size', 'variant', 'danger-above', 'color-hue'];
+    return ['value', 'min', 'max', 'label', 'unit', 'size', 'variant', 'danger-above', 'color-hue', 'state'];
   }
 
   constructor() {
     super();
     this.attachShadow({ mode: 'open' });
+    this._uid = `g${++gaugeInstanceCounter}`;
+    this._structureKey = '';
+    this._shown = null; // ekranda gösterilen (animasyonlu) değer
+    this._raf = 0;
+    this._refs = {};
   }
 
-  connectedCallback() {
-    this.render();
+  connectedCallback() { this.update(true); }
+
+  disconnectedCallback() { cancelAnimationFrame(this._raf); }
+
+  attributeChangedCallback(name) {
+    if (this.isConnected) this.update(name !== 'value' && name !== 'state');
   }
 
-  attributeChangedCallback() {
-    if (this.isConnected) this.render();
-  }
+  // ---------------------------------------------------------------- model ---
 
-  render() {
-    const value = Number(this.getAttribute('value') ?? 0);
-    const min = Number(this.getAttribute('min') ?? 0);
-    const max = Number(this.getAttribute('max') ?? 100);
-    const label = this.getAttribute('label') ?? '';
-    const unit = this.getAttribute('unit') ?? '';
+  readModel() {
+    const num = (name, fallback) => {
+      const raw = this.getAttribute(name);
+      const n = raw === null || raw === '' ? NaN : Number(raw);
+      return Number.isFinite(n) ? n : fallback;
+    };
+    const min = num('min', 0);
+    const maxRaw = num('max', 100);
+    const max = maxRaw > min ? maxRaw : min + 100;
     const sizeAttr = this.getAttribute('size');
-    const size = ['sm', 'md', 'lg'].includes(sizeAttr) ? sizeAttr : 'md';
-    const variant = normalizeVariant(this.getAttribute('variant'));
-    const dangerAbove = this.getAttribute('danger-above');
     const hue = this.getAttribute('color-hue');
+    const danger = this.getAttribute('danger-above');
+    return {
+      min,
+      max,
+      value: num('value', min),
+      label: this.getAttribute('label') ?? '',
+      unit: this.getAttribute('unit') ?? '',
+      size: ['sm', 'md', 'lg'].includes(sizeAttr) ? sizeAttr : 'md',
+      variant: normalizeVariant(this.getAttribute('variant')),
+      dangerAbove: danger !== null && Number.isFinite(Number(danger)) ? Number(danger) : null,
+      hue: hue !== null && Number.isFinite(Number(hue)) ? Number(hue) : null,
+      state: ['stale', 'nodata'].includes(this.getAttribute('state')) ? this.getAttribute('state') : 'live',
+    };
+  }
 
-    const safeMin = Number.isFinite(min) ? min : 0;
-    const safeMax = Number.isFinite(max) && max > safeMin ? max : safeMin + 100;
-    const safeValue = Number.isFinite(value) ? value : safeMin;
-    const clamped = Math.max(safeMin, Math.min(safeMax, safeValue));
-    const fraction = (clamped - safeMin) / (safeMax - safeMin);
-    const danger = dangerAbove !== null && Number.isFinite(Number(dangerAbove)) && safeValue > Number(dangerAbove);
+  /** Yapıyı (gerekirse) yeniden kurar, ardından değeri/rengi/durumu uygular. */
+  update(structural) {
+    const m = this.readModel();
+    const key = [m.variant, m.size, m.min, m.max, m.unit, m.label, m.dangerAbove, m.hue].join('|');
+    if (structural || key !== this._structureKey || !this._refs.root) {
+      this._structureKey = key;
+      this.build(m);
+    }
+    this.applyState(m);
+    this.animateTo(m);
+  }
 
-    const accent = hue !== null && Number.isFinite(Number(hue))
-      ? `hsl(${Number(hue)} 92% 60%)`
-      : 'var(--sda-accent, #FF8A3D)';
-    const color = danger ? 'var(--sda-danger, #FF5A5F)' : accent;
-    const displayValue = this.formatValue(clamped);
+  fractionOf(v, m) {
+    return Math.max(0, Math.min(1, (v - m.min) / (m.max - m.min)));
+  }
 
-    const renderers = {
-      'analog-classic': () => this.renderAnalogClassic(fraction, color, size, displayValue, unit, safeMin, safeMax),
-      'analog-modern': () => this.renderAnalogModern(fraction, color, size, displayValue, unit, safeMin, safeMax),
-      'digital-card': () => this.renderDigitalCard(color, size, displayValue, unit),
-      'digital-modern': () => this.renderDigitalModern(fraction, color, size, displayValue, unit),
-      hybrid: () => this.renderHybrid(fraction, color, size, displayValue, unit, safeMin, safeMax),
-      compact: () => this.renderCompact(fraction, color, size, displayValue, unit),
+  // ------------------------------------------------------------- building ---
+
+  build(m) {
+    const id = this._uid;
+    const builders = {
+      'analog-classic': () => this.svgDial(m, { mode: 'classic' }),
+      'analog-modern': () => this.svgDial(m, { mode: 'modern' }),
+      hybrid: () => this.svgDial(m, { mode: 'hybrid' }),
+      'digital-modern': () => this.digitalRing(m),
+      'digital-card': () => this.digitalCard(m),
+      compact: () => this.compactRow(m),
     };
 
     this.shadowRoot.innerHTML = `
-      <style>${this.commonStyles()}</style>
-      <div class="gauge-root" data-variant="${variant}">
-        ${renderers[variant]()}
-        ${label ? `<div class="label">${this.escapeHtml(label)}</div>` : ''}
-      </div>
-    `;
+      <style>${this.styles()}</style>
+      <div class="gauge-root" data-variant="${m.variant}" data-size="${m.size}" role="img">
+        <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+          <defs>
+            <linearGradient id="${id}-grad" x1="0" y1="1" x2="1" y2="0">
+              <stop offset="0%" style="stop-color:color-mix(in srgb, var(--c) 70%, black)"/>
+              <stop offset="55%" style="stop-color:var(--c)"/>
+              <stop offset="100%" style="stop-color:color-mix(in srgb, var(--c) 62%, white)"/>
+            </linearGradient>
+          </defs>
+        </svg>
+        ${builders[m.variant]()}
+        ${m.label ? `<div class="label">${escapeHtml(m.label)}</div>` : ''}
+      </div>`;
+
+    const q = (sel) => this.shadowRoot.querySelector(sel);
+    this._refs = {
+      root: q('.gauge-root'),
+      arc: q('[data-arc]'),
+      needle: q('[data-needle]'),
+      val: q('[data-val]'),
+      bar: q('[data-bar]'),
+      ring: q('[data-ring]'),
+    };
+    this._shown = null; // yapı değişince animasyonu baştan değil, doğrudan hedefe oturt
   }
+
+  /** Dairesel ölçek çizgileri + etiketleri (majör) ve ara (minör) çizgiler. */
+  ticks(m, { labels = true, inner = 9, minorInner = 5 } = {}) {
+    const values = this.scaleValues(m.min, m.max, m.unit);
+    const step = values.length > 1 ? values[1] - values[0] : (m.max - m.min);
+    const out = [];
+    // Minör çizgiler: majör aralığı 4 parçaya böl.
+    if (values.length > 1) {
+      const minorStep = step / 4;
+      for (let v = values[0] - step; v <= m.max + 1e-9; v += minorStep) {
+        if (v < m.min - 1e-9) continue;
+        const isMajor = values.some((mv) => Math.abs(mv - v) < minorStep / 4);
+        if (isMajor) continue;
+        const f = this.fractionOf(v, m);
+        const a = ARC_START_DEGREE + ARC_DEGREES * f;
+        const p1 = point(C.r + 3, a);
+        const p2 = point(C.r - minorInner, a);
+        out.push(`<line class="tick-minor" x1="${p1.x.toFixed(2)}" y1="${p1.y.toFixed(2)}" x2="${p2.x.toFixed(2)}" y2="${p2.y.toFixed(2)}"/>`);
+      }
+    }
+    for (const v of values) {
+      const f = this.fractionOf(v, m);
+      const a = ARC_START_DEGREE + ARC_DEGREES * f;
+      const p1 = point(C.r + 5, a);
+      const p2 = point(C.r - inner, a);
+      out.push(`<line class="tick-major" x1="${p1.x.toFixed(2)}" y1="${p1.y.toFixed(2)}" x2="${p2.x.toFixed(2)}" y2="${p2.y.toFixed(2)}"/>`);
+      if (labels) {
+        const t = point(C.r - inner - 8, a);
+        out.push(`<text class="scale-text" x="${t.x.toFixed(2)}" y="${(t.y + 1.8).toFixed(2)}" text-anchor="middle">${this.formatScale(v)}</text>`);
+      }
+    }
+    return out.join('');
+  }
+
+  dangerZone(m, width) {
+    if (m.dangerAbove === null || m.dangerAbove >= m.max) return '';
+    const d = arcBetween(C.r, this.fractionOf(m.dangerAbove, m), 1);
+    return d ? `<path d="${d}" class="danger-zone" stroke-width="${width}"/>` : '';
+  }
+
+  svgDial(m, { mode }) {
+    const trackW = mode === 'modern' ? 9 : mode === 'hybrid' ? 5 : 4;
+    const big = m.size === 'lg';
+    const valueArc = mode !== 'classic'
+      ? `<path data-arc d="${arcBetween(C.r, 0, 1)}" pathLength="1000" class="value-arc" stroke="url(#${this._uid}-grad)" stroke-width="${trackW}"/>`
+      : '';
+    const bezel = mode === 'classic'
+      ? `<circle cx="80" cy="80" r="73" class="bezel-outer"/><circle cx="80" cy="80" r="69" class="bezel-inner"/>`
+      : '';
+    const needleLen = mode === 'classic' ? C.r - 6 : C.r - 14;
+    const needle = mode === 'modern'
+      ? `<g data-needle><circle cx="${80 + C.r - 22}" cy="80" r="3.2" class="needle-dot"/></g>`
+      : `<g data-needle><path d="M ${80 - 13} ${80 - 2.6} L ${80 + needleLen} 80 L ${80 - 13} ${80 + 2.6} Z" class="needle-body"/></g>`;
+    const hub = mode === 'modern'
+      ? ''
+      : `<circle cx="80" cy="80" r="7" class="hub"/><circle cx="80" cy="80" r="2.6" class="hub-center"/>`;
+    const readoutStyle = mode === 'hybrid' ? 'justify-content:flex-end;padding-bottom:9%;' : 'justify-content:flex-end;padding-bottom:13%;';
+    const valueSize = mode === 'classic' ? (big ? 17 : 15) : (big ? 21 : 18);
+
+    return `
+      <div class="wrap">
+        <svg viewBox="0 0 160 160" aria-hidden="true">
+          ${bezel}
+          <path d="${arcBetween(C.r, 0, 1)}" class="track" stroke-width="${trackW}"/>
+          ${this.dangerZone(m, trackW)}
+          ${valueArc}
+          ${this.ticks(m, { labels: mode !== 'hybrid' || big, inner: mode === 'modern' ? 11 : 9 })}
+          ${needle}
+          ${hub}
+        </svg>
+        <div class="readout" style="${readoutStyle}">
+          <span class="val" data-val style="--fs:${valueSize}cqw">--</span>
+          <span class="unit">${escapeHtml(m.unit)}</span>
+        </div>
+      </div>`;
+  }
+
+  digitalRing(m) {
+    const r = 61;
+    return `
+      <div class="wrap">
+        <div class="ring-box">
+          <svg viewBox="0 0 160 160" aria-hidden="true" style="position:absolute;inset:0;">
+            <circle cx="80" cy="80" r="${r}" fill="none" class="track" stroke-width="9"/>
+            <circle data-ring cx="80" cy="80" r="${r}" fill="none" class="value-arc" stroke="url(#${this._uid}-grad)"
+              stroke-width="9" pathLength="1000" transform="rotate(-90 80 80)"/>
+          </svg>
+          <div class="readout">
+            <span class="val" data-val style="--fs:${m.size === 'lg' ? 24 : 21}cqw">--</span>
+            <span class="unit">${escapeHtml(m.unit)}</span>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  digitalCard(m) {
+    return `
+      <div class="wrap">
+        <div class="digital-card">
+          <span class="val" data-val style="--fs:${m.size === 'lg' ? 25 : 22}cqw">--</span>
+          <span class="unit">${escapeHtml(m.unit)}</span>
+          <div class="bar-track bar-track--card"><div class="bar-fill" data-bar></div></div>
+        </div>
+      </div>`;
+  }
+
+  compactRow(m) {
+    const dangerMark = m.dangerAbove !== null && m.dangerAbove < m.max
+      ? `<span class="bar-danger" style="left:${(this.fractionOf(m.dangerAbove, m) * 100).toFixed(1)}%"></span>` : '';
+    return `
+      <div class="wrap">
+        <div class="compact-box">
+          <div class="compact-line">
+            <span class="val" data-val style="--fs:${m.size === 'lg' ? 15 : 13}cqw">--</span>
+            <span class="unit">${escapeHtml(m.unit)}</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill" data-bar></div>${dangerMark}</div>
+        </div>
+      </div>`;
+  }
+
+  // -------------------------------------------------------------- dynamic ---
+
+  applyState(m) {
+    const { root } = this._refs;
+    if (!root) return;
+    const danger = m.dangerAbove !== null && m.value > m.dangerAbove && m.state === 'live';
+    const accent = m.hue !== null ? `hsl(${m.hue} 92% 58%)` : 'var(--sda-accent, #FF8A3D)';
+    root.style.setProperty('--c', danger ? 'var(--sda-danger, #FF5A5F)' : accent);
+    root.dataset.state = m.state;
+    root.dataset.danger = danger ? '1' : '0';
+    root.setAttribute('aria-label', m.state === 'nodata'
+      ? `${m.label}: veri yok`
+      : `${m.label}: ${this.formatValue(m.value)} ${m.unit}`);
+  }
+
+  animateTo(m) {
+    cancelAnimationFrame(this._raf);
+    const target = m.state === 'nodata' ? m.min : Math.max(m.min, Math.min(m.max, m.value));
+    const from = this._shown ?? target;
+    const paint = (v) => this.paint(v, m);
+
+    if (this._shown === null || Math.abs(from - target) < (m.max - m.min) * 0.0005) {
+      this._shown = target;
+      paint(target);
+      return;
+    }
+    const startAt = performance.now();
+    const step = (now) => {
+      const t = Math.min(1, (now - startAt) / ANIMATION_MS);
+      const v = from + (target - from) * easeOutCubic(t);
+      this._shown = v;
+      paint(v);
+      if (t < 1) this._raf = requestAnimationFrame(step);
+    };
+    this._raf = requestAnimationFrame(step);
+  }
+
+  paint(v, m) {
+    const f = this.fractionOf(v, m);
+    const r = this._refs;
+    const noData = m.state === 'nodata';
+
+    if (r.arc) {
+      r.arc.style.strokeDasharray = `${(f * 1000).toFixed(1)} 1000`;
+      r.arc.style.opacity = f <= 0.001 ? '0' : '1';
+    }
+    if (r.ring) {
+      r.ring.style.strokeDasharray = `${(f * 1000).toFixed(1)} 1000`;
+      r.ring.style.opacity = f <= 0.001 ? '0' : '1';
+    }
+    if (r.needle) r.needle.setAttribute('transform', `rotate(${(ARC_START_DEGREE + ARC_DEGREES * f).toFixed(2)} 80 80)`);
+    if (r.bar) r.bar.style.width = `${(f * 100).toFixed(1)}%`;
+    if (r.val) r.val.textContent = noData ? '--' : this.formatValue(v);
+  }
+
+  // ------------------------------------------------------------- helpers ---
 
   formatValue(value) {
     if (!Number.isFinite(value)) return '--';
@@ -127,152 +364,25 @@ export class SdaGauge extends HTMLElement {
     return Number(value.toFixed(1)).toString();
   }
 
-  escapeHtml(value) {
-    return String(value)
-      .replaceAll('&', '&amp;')
-      .replaceAll('<', '&lt;')
-      .replaceAll('>', '&gt;')
-      .replaceAll('"', '&quot;')
-      .replaceAll("'", '&#039;');
+  formatScale(value) {
+    if (Math.abs(value) >= 1000) return `${Math.round(value / 1000)}k`;
+    if (Number.isInteger(value)) return String(value);
+    return String(Number(value.toFixed(1)));
   }
 
-  commonStyles() {
-    return `
-      :host {
-        display:block;
-        width:100%;
-        min-width:0;
-        font-family:var(--sda-font-body, Inter, sans-serif);
-        color:var(--sda-text-primary,#EDEFF2);
-      }
-      .gauge-root {
-        width:100%;
-        display:flex;
-        flex-direction:column;
-        align-items:center;
-        box-sizing:border-box;
-      }
-      .wrap {
-        position:relative;
-        width:min(100%, 330px);
-        flex:none;
-      }
-      svg { display:block; width:100%; height:auto; overflow:visible; }
-      .readout {
-        position:absolute;
-        inset:0;
-        display:flex;
-        flex-direction:column;
-        align-items:center;
-        justify-content:center;
-        text-align:center;
-        pointer-events:none;
-      }
-      .val {
-        font-family:var(--sda-font-display,'JetBrains Mono',monospace);
-        font-variant-numeric:tabular-nums;
-        color:var(--sda-text-primary,#EDEFF2);
-        line-height:.95;
-        font-weight:400;
-        white-space:nowrap;
-      }
-      .unit {
-        color:var(--sda-text-muted,#8B93A1);
-        font-size:.72em;
-        line-height:1.1;
-        margin-top:7px;
-        white-space:nowrap;
-      }
-      .label {
-        width:100%;
-        box-sizing:border-box;
-        margin-top:10px;
-        padding:0 8px;
-        text-align:center;
-        font-size:var(--sda-fs-label,.78rem);
-        line-height:1.25;
-        text-transform:uppercase;
-        letter-spacing:var(--sda-letter-label,.08em);
-        color:var(--sda-text-muted,#8B93A1);
-        white-space:normal;
-        overflow-wrap:anywhere;
-      }
-      .track { fill:none; stroke:var(--sda-arc-track,#2F3540); stroke-linecap:round; }
-      .value-arc { fill:none; stroke-linecap:round; }
-      .tick { stroke:var(--sda-text-faint,#59616F); }
-      .tick-major { stroke:var(--sda-text-primary,#B7BDC6); }
-      .needle { stroke-linecap:round; }
-      .scale-text { fill:var(--sda-text-muted,#9299A6); font-size:5px; font-family:Inter,sans-serif; }
-      .digital-card, .compact-box {
-        box-sizing:border-box;
-        width:100%;
-        border-radius:18px;
-        display:flex;
-        flex-direction:column;
-        align-items:center;
-        justify-content:center;
-      }
-      .digital-card {
-        min-height:145px;
-        padding:24px 16px;
-        background:linear-gradient(145deg,var(--sda-gauge-surface,var(--sda-bg-elevated)),var(--sda-gauge-surface-2,var(--sda-bg-surface)));
-        border:1px solid var(--sda-hairline);
-        box-shadow:inset 0 1px 0 var(--sda-gauge-highlight,rgba(255,255,255,.04)), var(--sda-shadow-elevated);
-      }
-      .digital-card .val { font-size:clamp(2.8rem,9vw,5.2rem); }
-      .digital-modern-box {
-        position:relative;
-        width:100%;
-        aspect-ratio:1;
-        border-radius:50%;
-        display:flex;
-        align-items:center;
-        justify-content:center;
-        background:radial-gradient(circle at 50% 45%, color-mix(in srgb,currentColor 10%,transparent), transparent 58%);
-        box-shadow:inset 0 0 30px var(--sda-gauge-highlight,rgba(255,255,255,.025));
-      }
-      .digital-modern-box .readout { inset:12%; }
-      .digital-modern-box .val { font-size:clamp(2.6rem,9vw,4.8rem); }
-      .compact-box {
-        min-height:112px;
-        padding:18px 16px;
-        background:var(--sda-bg-elevated,#242933);
-        border:1px solid var(--sda-hairline,rgba(255,255,255,.08));
-      }
-      .compact-box .val { font-size:clamp(1.8rem,6vw,2.8rem); }
-      .bar-track { width:88%; height:8px; margin-top:14px; border-radius:99px; background:var(--sda-arc-track,#2F3540); overflow:hidden; }
-      .bar-fill { height:100%; border-radius:99px; }
-      .small-info { fill:var(--sda-text-muted,#8B93A1); font-size:4px; font-family:Inter,sans-serif; }
-      .center-dot { filter:drop-shadow(0 0 4px currentColor); }
-      .live-caption { font-size:.7rem; letter-spacing:.14em; color:var(--sda-text-muted); margin-bottom:10px; font-weight:700; }
-      .readout .unit { color:var(--sda-text-muted); }
-      :host([size="sm"]) .wrap { max-width:155px; }
-      :host([size="md"]) .wrap { max-width:220px; }
-      :host([size="lg"]) .wrap { max-width:330px; }
-      :host([size="sm"]) .label { font-size:.68rem; margin-top:7px; }
-      :host([size="md"]) .label { font-size:.76rem; margin-top:9px; }
-      :host([size="lg"]) .label { font-size:.9rem; margin-top:12px; }
-    `;
-  }
-
-  geometry() {
-    return { box: 160, cx: 80, cy: 80, radius: 61 };
-  }
-
-  getScaleValues(min, max, unit) {
+  scaleValues(min, max, unit) {
     const range = max - min;
-    let step;
     const u = String(unit).toLowerCase();
-
-    if (u === 'km/h' || u === 'mph') step = 20;
+    let step;
+    if (u === 'km/h' || u === 'mph') step = range > 160 ? 40 : 20;
     else if (u === 'rpm') step = 1000;
     else if (u === '°c' || u === '°f') step = 20;
     else if (u === 'v') step = range <= 10 ? 1 : 2;
     else if (u === '%') step = 20;
     else if (u === 'λ') step = 0.2;
     else if (u === '°') step = range <= 160 ? 20 : 10;
-    else if (u === 'kpa') step = 25;
-    else if (u === 'g/s') step = 50;
+    else if (u === 'kpa') step = 50;
+    else if (u === 'g/s') step = 100;
     else if (u === 'l/h') step = 10;
     else if (u === 'l/100km') step = 5;
     else if (u === 's') step = 3000;
@@ -283,147 +393,72 @@ export class SdaGauge extends HTMLElement {
       const normalized = raw / magnitude;
       step = (normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 5 ? 5 : 10) * magnitude;
     }
-
     const values = [];
     const start = Math.ceil(min / step - 1e-9) * step;
-    for (let value = start; value <= max + 1e-9; value += step) {
-      values.push(Number(value.toFixed(4)));
+    for (let v = start; v <= max + 1e-9; v += step) {
+      values.push(Number(v.toFixed(4)));
       if (values.length > 25) break;
     }
     if (!values.length) values.push(min);
     return values;
   }
 
-  renderTicks(g, min = 0, max = 100, unit = '') {
-    const values = this.getScaleValues(min, max, unit);
-    return values.map((value) => {
-      const f = Math.max(0, Math.min(1, (value - min) / (max - min)));
-      const angle = ARC_START_DEGREE + ARC_DEGREES * f;
-      const outer = pointOnCircle(g.cx, g.cy, g.radius + 5, angle);
-      const inner = pointOnCircle(g.cx, g.cy, g.radius - 9, angle);
-      const textPoint = pointOnCircle(g.cx, g.cy, g.radius - 18, angle);
-      return `
-        <line class="tick-major" x1="${inner.x}" y1="${inner.y}" x2="${outer.x}" y2="${outer.y}" stroke-width="2.5"/>
-        <text class="scale-text" x="${textPoint.x}" y="${textPoint.y + 1.5}" text-anchor="middle">${this.formatScale(value)}</text>
-      `;
-    }).join('');
-  }
+  // --------------------------------------------------------------- styles ---
 
-  formatScale(value) {
-    if (Math.abs(value) >= 1000) return `${Math.round(value / 1000)}k`;
-    if (Number.isInteger(value)) return String(value);
-    return String(Number(value.toFixed(1)));
-  }
-
-  renderAnalogClassic(fraction, color, size, displayValue, unit, min, max) {
-    const g = this.geometry();
-    const angle = ARC_START_DEGREE + ARC_DEGREES * fraction;
-    const tip = pointOnCircle(g.cx, g.cy, g.radius - 8, angle);
-    const tail = pointOnCircle(g.cx, g.cy, 13, angle + 180);
+  styles() {
     return `
-      <div class="wrap">
-        <svg viewBox="0 0 160 160" aria-hidden="true">
-          <circle cx="80" cy="80" r="68" fill="none" stroke="var(--sda-gauge-ring)" stroke-width="8"/>
-          <path d="${buildArcPath(g.cx,g.cy,g.radius,1)}" class="track" stroke-width="4"/>
-          ${this.renderTicks(g, min, max, unit)}
-          <line x1="${tail.x}" y1="${tail.y}" x2="${tip.x}" y2="${tip.y}" class="needle" stroke="${color}" stroke-width="4"/>
-          <circle cx="80" cy="80" r="8" fill="${color}" class="center-dot"/>
-          <circle cx="80" cy="80" r="3" fill="var(--sda-gauge-center)"/>
-        </svg>
-        <div class="readout" style="justify-content:flex-end;padding-bottom:12%;">
-          <span class="val" style="font-size:${size === 'lg' ? '2.4rem' : '1.45rem'};">${displayValue}</span>
-          <span class="unit">${unit}</span>
-        </div>
-      </div>`;
-  }
+      :host { display:block; width:100%; min-width:0; font-family:var(--sda-font-body, Inter, sans-serif); color:var(--sda-text-primary,#EDEFF2); }
+      .gauge-root { --c: var(--sda-accent,#FF8A3D); width:100%; display:flex; flex-direction:column; align-items:center; box-sizing:border-box; transition:opacity .4s ease; }
+      .gauge-root[data-state="stale"] { opacity:.5; }
+      .gauge-root[data-state="nodata"] { opacity:.62; }
+      .wrap { position:relative; width:min(100%,330px); flex:none; container-type:inline-size; }
+      :host([size="sm"]) .wrap { max-width:155px; }
+      :host([size="md"]) .wrap { max-width:230px; }
+      :host([size="lg"]) .wrap { max-width:330px; }
+      svg { display:block; width:100%; height:auto; overflow:visible; }
 
-  renderAnalogModern(fraction, color, size, displayValue, unit, min, max) {
-    const g = this.geometry();
-    const angle = ARC_START_DEGREE + ARC_DEGREES * fraction;
-    const tip = pointOnCircle(g.cx, g.cy, g.radius - 10, angle);
-    return `
-      <div class="wrap">
-        <svg viewBox="0 0 160 160" aria-hidden="true">
-          <path d="${buildArcPath(g.cx,g.cy,g.radius,1)}" class="track" stroke-width="10"/>
-          <path d="${buildArcPath(g.cx,g.cy,g.radius,fraction)}" class="value-arc" stroke="${color}" stroke-width="10"/>
-          ${this.renderTicks(g, min, max, unit)}
-          <line x1="80" y1="80" x2="${tip.x}" y2="${tip.y}" class="needle" stroke="${color}" stroke-width="4"/>
-          <circle cx="80" cy="80" r="8" fill="${color}" class="center-dot"/>
-          <circle cx="80" cy="80" r="3" fill="var(--sda-gauge-center)"/>
-        </svg>
-        <div class="readout" style="justify-content:flex-end;padding-bottom:13%;">
-          <span class="val" style="font-size:${size === 'lg' ? '2.7rem' : '1.55rem'};">${displayValue}</span>
-          <span class="unit">${unit}</span>
-        </div>
-      </div>`;
-  }
+      .readout { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; pointer-events:none; }
+      .val { font-family:var(--sda-font-display,'JetBrains Mono',monospace); font-variant-numeric:tabular-nums; color:var(--sda-text-primary,#EDEFF2);
+             font-size:1.8rem; font-size:var(--fs, 18cqw); line-height:.98; font-weight:500; letter-spacing:-.02em; white-space:nowrap;
+             transition:color .3s ease; }
+      .gauge-root[data-danger="1"] .val { color:var(--sda-danger,#FF5A5F); }
+      .unit { color:var(--sda-text-muted,#8B93A1); font-size:.74rem; font-size:7.2cqw; letter-spacing:.04em; margin-top:.35em; white-space:nowrap; }
+      .label { width:100%; box-sizing:border-box; margin-top:10px; padding:0 8px; text-align:center; font-size:.78rem; line-height:1.25;
+               text-transform:uppercase; letter-spacing:.09em; font-weight:600; color:var(--sda-text-muted,#8B93A1); overflow-wrap:anywhere; }
+      :host([size="sm"]) .label { font-size:.66rem; margin-top:7px; }
+      :host([size="lg"]) .label { font-size:.88rem; margin-top:12px; }
 
-  renderDigitalCard(color, size, displayValue, unit) {
-    return `
-      <div class="wrap">
-        <div class="digital-card" style="color:${color};">
-          <div class="live-caption">CANLI VERİ</div>
-          <span class="val" style="color:${color};">${displayValue}</span>
-          <span class="unit">${unit}</span>
-        </div>
-      </div>`;
-  }
+      .track { fill:none; stroke:var(--sda-arc-track,rgba(255,255,255,.07)); stroke-linecap:round; }
+      .danger-zone { fill:none; stroke:var(--sda-danger,#FF5A5F); stroke-linecap:butt; opacity:.4; }
+      .value-arc { fill:none; stroke-linecap:round; transition:opacity .25s ease;
+                   filter:drop-shadow(0 0 5px color-mix(in srgb, var(--c) 60%, transparent)); }
+      .tick-major { stroke:var(--sda-text-muted,#8B93A1); stroke-width:1.6; stroke-linecap:round; opacity:.85; }
+      .tick-minor { stroke:var(--sda-text-faint,#5A6270); stroke-width:.9; stroke-linecap:round; opacity:.7; }
+      .scale-text { fill:var(--sda-text-muted,#9299A6); font-size:6px; font-family:var(--sda-font-body,Inter,sans-serif); font-weight:600; }
+      .bezel-outer { fill:none; stroke:var(--sda-hairline,rgba(255,255,255,.1)); stroke-width:1.5; }
+      .bezel-inner { fill:color-mix(in srgb, var(--sda-bg-base,#14171C) 55%, transparent); stroke:var(--sda-hairline,rgba(255,255,255,.08)); stroke-width:1; }
+      .needle-body { fill:var(--c); filter:drop-shadow(0 0 3px color-mix(in srgb, var(--c) 70%, transparent)); transition:fill .3s ease; }
+      .needle-dot { fill:#fff; filter:drop-shadow(0 0 4px var(--c)); }
+      .hub { fill:var(--c); filter:drop-shadow(0 0 4px color-mix(in srgb, var(--c) 60%, transparent)); }
+      .hub-center { fill:var(--sda-bg-base,#14171C); }
 
-  renderDigitalModern(fraction, color, size, displayValue, unit) {
-    const r = 61;
-    const circumference = 2 * Math.PI * r;
-    const dash = circumference * fraction;
-    return `
-      <div class="wrap">
-        <div class="digital-modern-box" style="color:${color};">
-          <svg viewBox="0 0 160 160" aria-hidden="true" style="position:absolute;inset:0;">
-            <circle cx="80" cy="80" r="61" fill="none" stroke="var(--sda-gauge-track)" stroke-width="8"/>
-            <circle cx="80" cy="80" r="61" fill="none" stroke="${color}" stroke-width="8" stroke-linecap="round"
-              stroke-dasharray="${dash} ${circumference-dash}" transform="rotate(-90 80 80)"/>
-          </svg>
-          <div class="readout">
-            <span class="live-caption">DİJİTAL</span>
-            <span class="val" style="color:${color};margin-top:7px;">${displayValue}</span>
-            <span class="unit">${unit}</span>
-          </div>
-        </div>
-      </div>`;
-  }
+      .ring-box { position:relative; width:100%; aspect-ratio:1; border-radius:50%; display:flex; align-items:center; justify-content:center;
+                  background:radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--c) 11%, transparent), transparent 62%); }
+      .ring-box .readout { inset:14%; }
 
-  renderHybrid(fraction, color, size, displayValue, unit, min, max) {
-    const g = this.geometry();
-    const angle = ARC_START_DEGREE + ARC_DEGREES * fraction;
-    const tip = pointOnCircle(g.cx,g.cy,g.radius-8,angle);
-    return `
-      <div class="wrap">
-        <svg viewBox="0 0 160 160" aria-hidden="true">
-          <path d="${buildArcPath(g.cx,g.cy,g.radius,1)}" class="track" stroke-width="5"/>
-          <path d="${buildArcPath(g.cx,g.cy,g.radius,fraction)}" class="value-arc" stroke="${color}" stroke-width="5"/>
-          ${this.renderTicks(g, min, max, unit)}
-          <line x1="80" y1="80" x2="${tip.x}" y2="${tip.y}" class="needle" stroke="${color}" stroke-width="3"/>
-          <circle cx="80" cy="80" r="7" fill="${color}"/>
-        </svg>
-        <div class="readout" style="justify-content:center;">
-          <span class="live-caption">HİBRİT</span>
-          <span class="val" style="font-size:${size === 'lg' ? '2.6rem' : '1.5rem'};margin-top:6px;">${displayValue}</span>
-          <span class="unit">${unit}</span>
-        </div>
-      </div>`;
-  }
-
-  renderCompact(fraction, color, size, displayValue, unit) {
-    return `
-      <div class="wrap">
-        <div class="compact-box" style="color:${color};">
-          <div style="width:100%;display:flex;align-items:baseline;justify-content:center;gap:7px;">
-            <span class="val">${displayValue}</span>
-            <span class="unit" style="margin-top:0;">${unit}</span>
-          </div>
-          <div class="bar-track">
-            <div class="bar-fill" style="width:${fraction*100}%;background:${color};"></div>
-          </div>
-        </div>
-      </div>`;
+      .digital-card, .compact-box { box-sizing:border-box; width:100%; border-radius:18px; display:flex; flex-direction:column; align-items:center; justify-content:center;
+                  background:linear-gradient(150deg, var(--sda-bg-elevated,#242933), var(--sda-bg-surface,#1C2027));
+                  border:1px solid var(--sda-hairline,rgba(255,255,255,.08)); box-shadow:inset 0 1px 0 rgba(255,255,255,.04); }
+      .digital-card { min-height:140px; padding:22px 18px 20px; }
+      .compact-box { min-height:104px; padding:16px 16px 18px; }
+      .compact-line { display:flex; align-items:baseline; justify-content:center; gap:7px; }
+      .compact-line .unit { margin-top:0; }
+      .bar-track { position:relative; width:88%; height:8px; margin-top:14px; border-radius:99px; background:var(--sda-arc-track,rgba(255,255,255,.08)); overflow:visible; }
+      .bar-track--card { width:100%; height:6px; margin-top:16px; }
+      .bar-fill { height:100%; width:0; border-radius:99px; background:linear-gradient(90deg, color-mix(in srgb, var(--c) 65%, black), var(--c));
+                  box-shadow:0 0 10px color-mix(in srgb, var(--c) 55%, transparent); transition:background .3s ease; }
+      .bar-danger { position:absolute; top:-3px; width:2px; height:14px; border-radius:2px; background:var(--sda-danger,#FF5A5F); opacity:.75; }
+    `;
   }
 }
 

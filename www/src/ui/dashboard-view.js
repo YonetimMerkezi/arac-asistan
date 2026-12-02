@@ -27,7 +27,8 @@ import { iconMarkup } from './icons.js';
 import { queryPid } from '../obd/elm327.js';
 import { estimateLitersPerHour, estimateLitersPer100Km } from '../fuel/instant-consumption.js';
 import { getWidgetDefinition } from '../obd/widget-registry.js';
-import { getState as getBluetoothState, onStateChange } from '../bluetooth/bluetooth-manager.js';
+import { getState as getBluetoothState, onStateChange, tryAutoConnect, scanAndConnectElm } from '../bluetooth/bluetooth-manager.js';
+import { getEcuStatus, onEcuStatusChange } from '../obd/ecu-connection-store.js';
 import { getVehicleInfo, onVehicleInfoChange } from '../core/vehicle-info-store.js';
 import { setLivePidValue } from '../core/vehicle-live-data-store.js';
 import { getUnits, onUnitsChange } from '../core/units-store.js';
@@ -40,6 +41,19 @@ const POLL_INTERVAL_MS = 180;
 
 /** @type {boolean} Poll döngüsünün aktif olup olmadığı (bağlantı koptuğunda durdurulur). */
 let pollingActive = false;
+
+/** @type {number} Her startPolling() çağrısında artar; eski döngü kendi numarası eskiyince kendiliğinden biter.
+ * (Bağlantı kısa süre kopup geri gelince iki döngünün aynı anda çalışmasını önler.) */
+let pollGeneration = 0;
+
+/** @type {Map<string, number>} PID -> son başarılı okuma zamanı (ms). Gösterge "bayat" durumu için. */
+const lastUpdateAt = new Map();
+
+/** @type {number} Bu süre (ms) yeni değer gelmezse gösterge soluk (bayat) gösterilir. */
+const STALE_AFTER_MS = 6000;
+
+/** @type {ReturnType<typeof setInterval>|null} */
+let staleTimer = null;
 
 /** @type {boolean} Şu an "Düzenle" modunda mıyız. */
 let editMode = false;
@@ -76,16 +90,88 @@ export function initDashboardView() {
   onDashboardConfigChange(() => { if (!editMode) render(); });
 
   onStateChange((btState) => {
-    if (btState.status === 'connected' && !pollingActive) {
-      startPolling();
-    } else if (btState.status !== 'connected') {
+    if (btState.status === 'connected') {
+      if (!pollingActive) void startPolling();
+    } else {
       pollingActive = false;
     }
+    updateConnectionChip();
+    refreshGaugeStates();
   });
+  onEcuStatusChange(() => updateConnectionChip());
+
+  if (!staleTimer) staleTimer = setInterval(refreshGaugeStates, 2000);
 
   if (getBluetoothState().status === 'connected') {
-    startPolling();
+    void startPolling();
   }
+}
+
+/**
+ * Bağlantı durumu rozetini (Bluetooth + ECU) yerinde günceller; tam yeniden çizim gerektirmez.
+ */
+function updateConnectionChip() {
+  const el = viewContainer?.querySelector('[data-conn-chip]');
+  if (!el) return;
+
+  const bt = getBluetoothState();
+  const ecu = getEcuStatus();
+  let tone = 'off';
+  let text = 'Araç bağlı değil';
+  let action = true;
+
+  if (bt.status === 'connecting') { tone = 'busy'; text = 'Araca bağlanılıyor…'; action = false; }
+  else if (bt.status === 'reconnecting') { tone = 'busy'; text = 'Bağlantı yeniden kuruluyor…'; action = false; }
+  else if (bt.status === 'connected') {
+    action = false;
+    if (ecu.status === 'connected') {
+      tone = bt.quality === 'weak' ? 'warn' : 'ok';
+      text = bt.quality === 'weak' ? 'Sinyal zayıf - veri gecikebilir' : 'Canlı veri';
+    } else if (ecu.status === 'failed') {
+      tone = 'warn';
+      text = ecu.hint ?? 'Araç yanıt vermiyor';
+      action = true;
+    } else {
+      tone = 'busy';
+      text = 'Adaptör bağlı - araç aranıyor…';
+    }
+  }
+
+  el.dataset.tone = tone;
+  el.querySelector('[data-conn-text]').textContent = text;
+  const button = el.querySelector('[data-conn-action]');
+  button.hidden = !action;
+  button.textContent = bt.status === 'connected' ? 'Yeniden dene' : 'Bağlan';
+}
+
+/**
+ * Göstergelerin "canlı / bayat / veri yok" durumunu günceller.
+ */
+function refreshGaugeStates() {
+  if (!viewContainer || editMode) return;
+  const connected = getBluetoothState().status === 'connected';
+  const now = Date.now();
+  viewContainer.querySelectorAll('[data-pid-card]').forEach((card) => {
+    const pid = card.getAttribute('data-pid-card');
+    const gauge = card.querySelector('sda-gauge');
+    if (!gauge) return;
+    const last = lastUpdateAt.get(pid);
+    let state = 'nodata';
+    if (last !== undefined) state = connected && now - last < STALE_AFTER_MS ? 'live' : 'stale';
+    if (gauge.getAttribute('state') !== state) gauge.setAttribute('state', state);
+  });
+}
+
+/**
+ * Gösterge değerini ve durumunu günceller.
+ */
+function pushGaugeValue(pid, value, unit) {
+  lastUpdateAt.set(pid, Date.now());
+  const gauge = viewContainer?.querySelector(`[data-pid-card="${pid}"] sda-gauge`);
+  if (!gauge) return;
+  if (unit !== undefined && gauge.getAttribute('unit') !== unit) gauge.setAttribute('unit', unit);
+  gauge.setAttribute('value', String(value));
+  if (gauge.getAttribute('state') !== 'live') gauge.setAttribute('state', 'live');
 }
 
 /**
@@ -97,7 +183,12 @@ function render() {
 
   viewContainer.innerHTML = `
     <div data-clock-weather></div>
-    <div style="display:flex; justify-content:flex-end; margin-bottom:8px;">
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px;">
+      <div class="sda-conn-chip" data-conn-chip data-tone="off">
+        <span class="sda-conn-chip__dot"></span>
+        <span data-conn-text>Araç bağlı değil</span>
+        <button type="button" data-conn-action class="sda-conn-chip__btn">Bağlan</button>
+      </div>
       <button type="button" data-toggle-edit class="sda-btn sda-btn--ghost">
         ${editMode ? iconMarkup('done', { size: 18 }) + '<span>Bitti</span>' : iconMarkup('edit', { size: 18 }) + '<span>Düzenle</span>'}
       </button>
@@ -116,6 +207,21 @@ function render() {
     editMode = !editMode;
     render();
   });
+
+  viewContainer.querySelector('[data-conn-action]')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const ok = getBluetoothState().status === 'connected' ? true : await tryAutoConnect();
+      if (!ok && getBluetoothState().status !== 'connected') await scanAndConnectElm();
+    } catch (error) {
+      logWarn('dashboard-view', 'Elle bağlanma başarısız', error);
+    } finally {
+      button.disabled = false;
+      updateConnectionChip();
+    }
+  });
+  updateConnectionChip();
 
   const content = viewContainer.querySelector('[data-content]');
   if (editMode) {
@@ -158,6 +264,7 @@ function renderNormalMode(content) {
     // kendisi ortalamadıkça geniş (grid) kartlarda sola yapışık duruyordu -
     // "göstergeler ortalı değil" şikayetinin sebebi buydu.
     card.style.cssText = 'display:flex; flex-direction:column; align-items:center; text-align:center; overflow:hidden;';
+    card.classList.add('sda-gauge-card');
     const isPrimary = index === 0 && !instance.gaugeSize;
     if (instance.gaugeSize === 'lg') card.style.gridColumn = '1 / -1';
     else if (isPrimary) card.style.gridColumn = '1 / -1';
@@ -171,7 +278,7 @@ function renderNormalMode(content) {
     gauge.setAttribute('max', String(maxDisplay.value));
     gauge.setAttribute('size', instance.gaugeSize || (isPrimary ? 'lg' : 'md'));
     gauge.setAttribute('variant', instance.gaugeStyle || 'analog-modern');
-    gauge.setAttribute('value', String(minDisplay.value));
+    gauge.setAttribute('state', 'nodata');
     if (def.dangerAbove !== undefined) {
       gauge.setAttribute('danger-above', String(convertForDisplay(def, def.dangerAbove).value));
     }
@@ -213,12 +320,23 @@ function applySupportedPidVisibility() {
  */
 async function startPolling() {
   pollingActive = true;
+  const generation = ++pollGeneration;
+  const alive = () => pollingActive && generation === pollGeneration;
 
-  while (pollingActive) {
+  while (alive()) {
+    // ELM327 başlatma/araç el sıkışması sürerken PID sorgusu gönderme: AT komutlarının arasına
+    // karışıp hem başlatmayı hem okumaları bozar.
+    const ecuStatus = getEcuStatus().status;
+    if (ecuStatus === 'idle' || ecuStatus === 'handshaking') {
+      await sleep(400);
+      continue;
+    }
+
     const config = getDashboardConfig();
+    let successes = 0;
 
     for (const instance of config.widgets) {
-      if (!pollingActive || editMode) break;
+      if (!alive() || editMode) break;
       const def = getWidgetDefinition(instance.pid);
       if (!def) continue;
 
@@ -226,9 +344,8 @@ async function startPolling() {
         if (def.requiresPids) {
           const calculated = await queryCalculatedWidget(def.pid);
           if (calculated) {
-            const gauge = viewContainer?.querySelector(`[data-pid-card="${def.pid}"] sda-gauge`);
-            gauge?.setAttribute('value', String(calculated.value));
-            gauge?.setAttribute('unit', calculated.unit);
+            pushGaugeValue(def.pid, calculated.value, calculated.unit);
+            successes += 1;
           }
           continue;
         }
@@ -236,17 +353,17 @@ async function startPolling() {
         const result = await queryPid(def.pid);
         if (result) {
           setLivePidValue(def.pid, result.value, result.unit);
-          const gauge = viewContainer?.querySelector(`[data-pid-card="${def.pid}"] sda-gauge`);
           const display = convertForDisplay(def, result.value);
-          gauge?.setAttribute('value', String(display.value));
-          gauge?.setAttribute('unit', display.unit);
+          pushGaugeValue(def.pid, display.value, display.unit);
+          successes += 1;
         }
       } catch (error) {
         // Tek bir PID zaman aşımına uğrarsa döngünün tamamı durmamalı.
         logWarn('dashboard-view', `PID okunamadı: ${def.pid}`, error);
       }
     }
-    await sleep(POLL_INTERVAL_MS);
+    // Hiç değer gelmediyse (kontak kapalı / araç yanıtsız) adaptörü boşuna yormadan yavaşla.
+    await sleep(successes === 0 ? 1500 : POLL_INTERVAL_MS);
   }
 }
 

@@ -121,6 +121,7 @@ async function bootstrap() {
       }
     });
 
+    bindEcuRecovery();
     void tryAutoConnect();
     logInfo('app-init', 'Smart Drive AI başlatıldı');
   } catch (error) {
@@ -151,11 +152,7 @@ async function initializeElm327AndVoice() {
         setEcuStatus('failed', 'Kontak açık mı, motor çalışıyor mu kontrol edin');
         return;
       }
-      isVehicleConnectionVerified = true;
-      setEcuStatus('connected');
-      initVoiceAlerts();
-      initVoiceCommands();
-      void startListeningMode();
+      completeVerifiedConnection();
       return;
     } catch (error) {
       logError('app-init', `ELM327 başlatma sırasında hata (deneme ${attempt}/${MAX_ATTEMPTS})`, error);
@@ -169,6 +166,36 @@ async function initializeElm327AndVoice() {
       await sleep(RETRY_DELAY_MS);
     }
   }
+}
+
+/** Araç doğrulandıktan sonra sesli uyarı/komut/dinleme akışını başlatır. */
+function completeVerifiedConnection() {
+  isVehicleConnectionVerified = true;
+  setEcuStatus('connected');
+  initVoiceAlerts();
+  initVoiceCommands();
+  void startListeningMode();
+}
+
+/**
+ * Başlangıçta araç yanıt vermediyse (kontak geç açıldı vb.) ama sonradan canlı veri gelmeye
+ * başlayıp ECU durumu "bağlandı"ya dönerse, atlanmış olan araç bilgisi + ses akışını tamamlar.
+ */
+function bindEcuRecovery() {
+  onEcuStatusChange((ecu) => {
+    if (ecu.status !== 'connected' || isVehicleConnectionVerified || getBluetoothState().status !== 'connected') return;
+    void (async () => {
+      try {
+        const supportedPids = await discoverSupportedPids();
+        const vin = await readVin();
+        const fuelType = await readFuelType();
+        setVehicleInfo({ supportedPids, vin, fuelType });
+      } catch (error) {
+        logWarn('app-init', 'ECU toparlandıktan sonra araç bilgisi okunamadı', error);
+      }
+      if (!isVehicleConnectionVerified && getBluetoothState().status === 'connected') completeVerifiedConnection();
+    })();
+  });
 }
 
 function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }

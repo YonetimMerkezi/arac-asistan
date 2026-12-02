@@ -29,6 +29,12 @@ const RECONNECT_BASE_DELAY_MS = 2000;
 /** @type {number} Üstel geri çekilmenin tavan değeri (ms). */
 const RECONNECT_MAX_DELAY_MS = 30000;
 
+/** @type {number} Bir bağlanma girişiminin (native tarafta 3 deneme dahil) azami süresi (ms). */
+const CONNECT_TIMEOUT_MS = 50000;
+
+/** @type {number} İki "zorla yeniden bağlan" arasındaki asgari süre (ms) - bağlantı fırtınasını önler. */
+const FORCE_RECONNECT_MIN_GAP_MS = 15000;
+
 /** @type {number} Bu süreden (ms) uzun süre veri gelmezse bağlantı "zayıf" sayılır. */
 const WEAK_SIGNAL_THRESHOLD_MS = 4000;
 
@@ -64,6 +70,15 @@ let lastDataAt = 0;
 /** @type {ReturnType<typeof setInterval>|null} */
 let qualityInterval = null;
 
+/** @type {boolean} Kullanıcı bağlantıyı bilinçli kestiyse true: otomatik yeniden bağlanma yapılmaz. */
+let userDisconnected = false;
+
+/** @type {Promise<boolean>|null} Devam eden bağlanma girişimi (aynı anda tek giriş). */
+let connectInFlight = null;
+
+/** @type {number} Son "zorla yeniden bağlan" zamanı. */
+let lastForceReconnectAt = 0;
+
 /** @type {{remove: () => void}|null} */
 let connectionListenerHandle = null;
 
@@ -84,6 +99,10 @@ export async function initBluetoothManager() {
 
   qualityInterval = setInterval(updateQuality, 1000);
 
+  // Uygulama arka plandan öne gelince (ör. araca binip telefonu açınca) bekleme süresini
+  // atlayıp hemen yeniden bağlanmayı dene.
+  document.addEventListener('visibilitychange', handleVisibilityReturn);
+
   logInfo('bluetooth-manager', 'Bluetooth yöneticisi başlatıldı');
 }
 
@@ -94,6 +113,7 @@ export async function initBluetoothManager() {
 export function disposeBluetoothManager() {
   if (qualityInterval) clearInterval(qualityInterval);
   if (reconnectTimer) clearTimeout(reconnectTimer);
+  document.removeEventListener('visibilitychange', handleVisibilityReturn);
   connectionListenerHandle?.remove();
   readListenerHandle?.remove();
   qualityInterval = null;
@@ -156,15 +176,41 @@ export async function scanAndConnectElm() {
 
 /**
  * Bir cihaza bağlanır ve gelecekteki otomatik bağlanma için kaydeder.
+ * Aynı anda yalnızca TEK bağlanma girişimi çalışır: kullanıcı, otomatik yeniden
+ * bağlanma ve açılıştaki otomatik bağlanma üst üste gelirse hepsi aynı girişimi bekler.
  * @param {string} address
  * @param {string} [name]
  * @returns {Promise<boolean>} Bağlantı başarılı oldu mu.
  */
-export async function connectToDevice(address, name) {
-  setState({ status: 'connecting', deviceAddress: address, deviceName: name ?? state.deviceName });
+export function connectToDevice(address, name) {
+  if (connectInFlight) return connectInFlight;
+  connectInFlight = doConnect(address, name).finally(() => { connectInFlight = null; });
+  return connectInFlight;
+}
 
+/**
+ * @param {string} address
+ * @param {string} [name]
+ * @returns {Promise<boolean>}
+ */
+async function doConnect(address, name) {
+  userDisconnected = false;
+  const retrying = state.status === 'reconnecting';
+  setState({ status: retrying ? 'reconnecting' : 'connecting', deviceAddress: address, deviceName: name ?? state.deviceName });
+
+  let timeoutHandle;
   try {
-    await BluetoothClassic.connect({ address });
+    await Promise.race([
+      BluetoothClassic.connect({ address }),
+      new Promise((_, reject) => {
+        timeoutHandle = setTimeout(() => reject(new Error('Bağlanma zaman aşımına uğradı')), CONNECT_TIMEOUT_MS);
+      }),
+    ]);
+    if (userDisconnected) {
+      // Bağlanırken kullanıcı vazgeçtiyse yeni açılan bağlantıyı kapat.
+      await BluetoothClassic.disconnect().catch(() => {});
+      return false;
+    }
     await Preferences.set({ key: SAVED_DEVICE_KEY, value: JSON.stringify({ address, name }) });
     reconnectAttempt = 0;
     lastDataAt = Date.now();
@@ -173,8 +219,12 @@ export async function connectToDevice(address, name) {
     return true;
   } catch (error) {
     logError('bluetooth-manager', `Bağlantı başarısız: ${address}`, error);
-    setState({ status: 'disconnected', quality: 'none' });
+    // Zaman aşımında native soketi de bırak (yarım kalmış deneme açık kalmasın).
+    await BluetoothClassic.disconnect().catch(() => {});
+    setState({ status: retrying ? 'reconnecting' : 'disconnected', quality: 'none' });
     return false;
+  } finally {
+    clearTimeout(timeoutHandle);
   }
 }
 
@@ -191,7 +241,10 @@ export async function tryAutoConnect() {
       return false;
     }
     const saved = JSON.parse(value);
-    return await connectToDevice(saved.address, saved.name);
+    const ok = await connectToDevice(saved.address, saved.name);
+    // Araç henüz çalıştırılmadıysa / adaptör menzil dışındaysa pes etme: araca binince bağlansın.
+    if (!ok && !userDisconnected) scheduleReconnect();
+    return ok;
   } catch (error) {
     logError('bluetooth-manager', 'Otomatik bağlanma sırasında hata', error);
     return false;
@@ -204,6 +257,7 @@ export async function tryAutoConnect() {
  * @returns {Promise<void>}
  */
 export async function disconnect() {
+  userDisconnected = true;
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
@@ -270,11 +324,44 @@ function handleConnectionChange(event) {
     return;
   }
 
+  // Devam eden bir bağlanma girişiminin başarısızlığını girişimin kendisi yönetir (çift planlama olmasın).
+  if (connectInFlight) return;
+
   const wasConnected = state.status === 'connected' || state.status === 'reconnecting';
   setState({ status: 'disconnected', quality: 'none' });
 
-  if (wasConnected && state.deviceAddress) {
+  if (wasConnected && state.deviceAddress && !userDisconnected) {
     scheduleReconnect();
+  }
+}
+
+/**
+ * Bağlantı canlı görünüyor ama adaptör sessizse (soket açık, yanıt yok) üst katmanın
+ * (obd/elm327.js) çağırdığı "zorla yeniden bağlan". Aralıklı kısıtlıdır.
+ * @param {string} reason
+ */
+export async function forceReconnect(reason) {
+  if (state.status !== 'connected' || userDisconnected || !state.deviceAddress) return;
+  if (Date.now() - lastForceReconnectAt < FORCE_RECONNECT_MIN_GAP_MS) return;
+  lastForceReconnectAt = Date.now();
+  logWarn('bluetooth-manager', `Bağlantı zorla yenileniyor: ${reason}`);
+  try {
+    await BluetoothClassic.disconnect();
+  } catch (error) {
+    logWarn('bluetooth-manager', 'Zorla yenilemede kesme hatası (yok sayıldı)', error);
+  }
+  setState({ status: 'disconnected', quality: 'none' });
+  reconnectAttempt = 0;
+  scheduleReconnect(1200);
+}
+
+/** Uygulama öne gelince bekleyen yeniden bağlanmayı hemen dene. */
+function handleVisibilityReturn() {
+  if (document.visibilityState !== 'visible') return;
+  if (userDisconnected || !state.deviceAddress || connectInFlight) return;
+  if (state.status === 'reconnecting' || state.status === 'disconnected') {
+    reconnectAttempt = 0;
+    scheduleReconnect(300);
   }
 }
 
@@ -309,8 +396,16 @@ function handleRead(event) {
  * bu, araç içi kullanım için doğru davranıştır (pes etmek, tekrar denemekten
  * her zaman daha kötüdür).
  */
-function scheduleReconnect() {
-  const delay = Math.min(
+function scheduleReconnect(forcedDelayMs) {
+  if (userDisconnected) return;
+  if (reconnectTimer) {
+    // Zaten planlı bir deneme var: yalnızca daha erkene çekilmek isteniyorsa yeniden planla.
+    if (forcedDelayMs === undefined) return;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+
+  const delay = forcedDelayMs ?? Math.min(
     RECONNECT_BASE_DELAY_MS * 2 ** reconnectAttempt,
     RECONNECT_MAX_DELAY_MS,
   );
@@ -319,9 +414,10 @@ function scheduleReconnect() {
   logWarn('bluetooth-manager', `Yeniden bağlanma denenecek (#${reconnectAttempt}), ${delay}ms sonra`);
 
   reconnectTimer = setTimeout(async () => {
-    if (!state.deviceAddress) return;
+    reconnectTimer = null;
+    if (!state.deviceAddress || userDisconnected) return;
     const ok = await connectToDevice(state.deviceAddress, state.deviceName ?? undefined);
-    if (!ok) {
+    if (!ok && !userDisconnected) {
       scheduleReconnect();
     }
   }, delay);

@@ -82,6 +82,17 @@ class BluetoothClassicPlugin : Plugin() {
     private var readLoopActive = false
 
     /**
+     * Her yeni baglantida artar. Eski baglantinin okuma thread'i / yazma hatasi,
+     * YENI kurulmus baglantiyi yanlislikla kapatmasin diye her kopma bildirimi
+     * kendi baglanti numarasini tasir; numara guncel degilse yok sayilir.
+     */
+    @Volatile
+    private var connectionId = 0L
+
+    /** Ayni anda tek baglanma girisimi: ust uste gelen connect() cagrilari birbirini bozmasin. */
+    private val connectLock = Any()
+
+    /**
      * Eslestirilmis (paired) cihazlari dondurur. Kullanici once Android
      * sistem ayarlarindan ELM327 adaptorunu eslestirmis olmalidir.
      */
@@ -131,16 +142,14 @@ class BluetoothClassicPlugin : Plugin() {
     }
 
     /**
-     * Verilen MAC adresine SPP uzerinden baglanir. Baglanti kurulduktan
-     * sonra bir okuma dongusu baslatir ve gelen veriyi "read" event'i
-     * olarak JS tarafina iletir (notifyListeners).
+     * Verilen MAC adresine SPP uzerinden baglanir (en fazla 3 deneme). Baglanti
+     * kurulduktan sonra okuma dongusu baslar ve gelen veri "read" event'i olarak
+     * JS tarafina iletilir.
      *
-     * UCUZ ELM327 KLONLARI NOTU: Standart UUID tabanli SPP soketi
-     * (createRfcommSocketToServiceRecord) bircok ucuz klonda SDP kaydi
-     * duzgun yayinlanmadigi icin basarisiz olur. Bu durumda, cok bilinen
-     * bir yedek yontem olan "kanal 1" soketine (yansima/reflection ile)
-     * dusuluyor - bircok Android OBD uygulamasinin (ör. Torque) kullandigi
-     * ayni yaklasim.
+     * UCUZ ELM327 KLONLARI NOTU: Standart UUID tabanli SPP soketi bircok ucuz
+     * klonda SDP kaydi duzgun yayinlanmadigi icin basarisiz olur; bu durumda
+     * "kanal 1" soketine (yansima ile) dusulur. Ilk deneme sik sik basarisiz
+     * oldugundan kisa beklemelerle yeniden denenir.
      */
     @PluginMethod
     fun connect(call: PluginCall) {
@@ -149,70 +158,101 @@ class BluetoothClassicPlugin : Plugin() {
             call.reject("address parametresi zorunlu")
             return
         }
+        // Android 12+: izin yoksa once iste, sonra baglan (otomatik baglanma da izinsiz kalmasin).
+        if (getPermissionState("bluetooth") != PermissionState.GRANTED) {
+            requestPermissionForAlias("bluetooth", call, "connectPermissionCallback")
+            return
+        }
+        doConnect(call, address)
+    }
 
+    @PermissionCallback
+    private fun connectPermissionCallback(call: PluginCall) {
+        val address = call.getString("address")
+        if (getPermissionState("bluetooth") == PermissionState.GRANTED && !address.isNullOrEmpty()) {
+            doConnect(call, address)
+        } else {
+            call.reject("BLUETOOTH_CONNECT izni verilmedi")
+        }
+    }
+
+    private fun doConnect(call: PluginCall, address: String) {
         executor.execute {
-            try {
-                val adapter = BluetoothAdapter.getDefaultAdapter()
-                val device = adapter.getRemoteDevice(address)
-
-                // Kesif (discovery) acikken baglanti yavaslar/basarisiz olur - once
-                // durdurmayi DENERIZ. NOT: adapter.isDiscovering OKUMAK BILE Android
-                // 12+'ta BLUETOOTH_SCAN izni gerektirir - bu izin JS tarafinda hic
-                // istenmiyordu ve SecurityException firlatip TUM baglantiyi
-                // engelliyordu. Bu kontrol yalnizca performans icin (zorunlu
-                // degil), bu yuzden izin yoksa sessizce atlanir.
+            synchronized(connectLock) {
                 try {
-                    if (adapter.isDiscovering) {
-                        adapter.cancelDiscovery()
+                    // Onceki (yarim kalmis ya da eski) baglantiyi temiz kapat.
+                    readLoopActive = false
+                    closeQuietly()
+
+                    val adapter = BluetoothAdapter.getDefaultAdapter()
+                        ?: throw IOException("Bluetooth donanimi yok")
+                    if (!adapter.isEnabled) throw IOException("BLUETOOTH_DISABLED")
+                    val device = adapter.getRemoteDevice(address)
+
+                    // Kesif acikken baglanti yavaslar - izin yoksa sessizce atla (zorunlu degil).
+                    try {
+                        if (adapter.isDiscovering) adapter.cancelDiscovery()
+                    } catch (permissionError: SecurityException) {
+                        Log.w(TAG, "BLUETOOTH_SCAN izni yok, kesif kontrolu atlaniyor", permissionError)
                     }
-                } catch (permissionError: SecurityException) {
-                    Log.w(TAG, "BLUETOOTH_SCAN izni yok, kesif kontrolu atlaniyor", permissionError)
+
+                    var lastError: Exception? = null
+                    var newSocket: BluetoothSocket? = null
+                    for (attempt in 1..3) {
+                        try {
+                            newSocket = openSocketWithFallback(device)
+                            break
+                        } catch (e: Exception) {
+                            lastError = e
+                            Log.w(TAG, "Baglanti denemesi $attempt/3 basarisiz", e)
+                            if (attempt < 3) Thread.sleep(800)
+                        }
+                    }
+                    val connected = newSocket ?: throw (lastError ?: IOException("Baglanti kurulamadi"))
+
+                    val id = ++connectionId
+                    socket = connected
+                    inputStream = connected.inputStream
+                    outputStream = connected.outputStream
+                    startReadLoop(id, connected, connected.inputStream)
+
+                    val result = JSObject()
+                    result.put("connected", true)
+                    result.put("address", address)
+                    call.resolve(result)
+                    notifyConnectionChangeOnMainThread(true, address)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Baglanti hatasi: $address", e)
+                    closeQuietly()
+                    call.reject("Baglanti kurulamadi: ${e.message}", e)
+                    notifyConnectionChangeOnMainThread(false, address)
                 }
-
-                val newSocket = openSocketWithFallback(device)
-                socket = newSocket
-                inputStream = newSocket.inputStream
-                outputStream = newSocket.outputStream
-
-                startReadLoop()
-
-                val result = JSObject()
-                result.put("connected", true)
-                result.put("address", address)
-                call.resolve(result)
-
-                notifyConnectionChangeOnMainThread(true, address)
-            } catch (e: Exception) {
-                // IOException ve SecurityException'i tek noktada yakala.
-                Log.e(TAG, "Baglanti hatasi: $address", e)
-                closeQuietly()
-                call.reject("Baglanti kurulamadi: ${e.message}", e)
-                notifyConnectionChangeOnMainThread(false, address)
             }
         }
     }
 
     /**
-     * Once standart UUID tabanli SPP soketini dener; basarisiz olursa
-     * (IOException) yansima ile "kanal 1" soketine duser. Her ikisi de
-     * basarisiz olursa son hatayi firlatir.
-     * @param device Baglanilacak cihaz.
-     * @returns Baglanmis (connect() cagrilmis) BluetoothSocket.
+     * Once standart UUID tabanli SPP soketini dener; basarisiz olursa yansima ile
+     * "kanal 1" soketine duser. Basarisiz soket her durumda kapatilir (sizinti yok).
      */
     private fun openSocketWithFallback(device: BluetoothDevice): BluetoothSocket {
+        var uuidSocket: BluetoothSocket? = null
         try {
-            val uuidSocket = device.createRfcommSocketToServiceRecord(SPP_UUID)
+            uuidSocket = device.createRfcommSocketToServiceRecord(SPP_UUID)
             uuidSocket.connect()
             return uuidSocket
         } catch (uuidError: IOException) {
+            try { uuidSocket?.close() } catch (ignored: IOException) {}
             Log.w(TAG, "Standart SPP soketi basarisiz, kanal 1 yedegi deneniyor", uuidError)
+            var fallbackSocket: BluetoothSocket? = null
             try {
-                val fallbackSocket = device.javaClass
+                fallbackSocket = device.javaClass
                     .getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
                     .invoke(device, 1) as BluetoothSocket
                 fallbackSocket.connect()
                 return fallbackSocket
             } catch (fallbackError: Exception) {
+                try { fallbackSocket?.close() } catch (ignored: IOException) {}
                 Log.e(TAG, "Kanal 1 yedegi de basarisiz oldu", fallbackError)
                 throw uuidError
             }
@@ -220,11 +260,8 @@ class BluetoothClassicPlugin : Plugin() {
     }
 
     /**
-     * notifyListeners() Capacitor kopruesu icin ana (UI) thread'inde
-     * cagrilmalidir - arka plan (executor) thread'inden dogrudan cagirmak
-     * bazi Android surumlerinde/cihazlarda YAKALANAMAYAN bir istisna ile
-     * TUM UYGULAMANIN COKMESINE sebep olabilir. Bu yuzden her zaman ana
-     * thread'e postalanir.
+     * notifyListeners() ana (UI) thread'inde cagrilmalidir - arka plandan dogrudan
+     * cagirmak bazi cihazlarda yakalanamayan istisnayla uygulamayi cokertebilir.
      */
     private fun notifyConnectionChangeOnMainThread(connected: Boolean, address: String?) {
         val payload = connectionState(connected, address)
@@ -238,9 +275,8 @@ class BluetoothClassicPlugin : Plugin() {
     }
 
     /**
-     * ELM327'ye ham komut byte dizisi gonderir (or. "ATZ\r").
-     * Komut olusturma/parse etme mantigi JS tarafindadir; bu metot
-     * yalnizca aktarim katmanidir.
+     * ELM327'ye ham komut gonderir (or. "ATZ\r"). Komut mantigi JS tarafindadir.
+     * Yazma, baglanti numarasi ile korunur: arada baglanti yenilendiyse eski akisa yazilmaz.
      */
     @PluginMethod
     fun write(call: PluginCall) {
@@ -250,6 +286,7 @@ class BluetoothClassicPlugin : Plugin() {
             return
         }
         val stream = outputStream
+        val id = connectionId
         if (stream == null) {
             call.reject("Aktif baglanti yok")
             return
@@ -263,17 +300,15 @@ class BluetoothClassicPlugin : Plugin() {
             } catch (e: IOException) {
                 Log.e(TAG, "Yazma hatasi", e)
                 call.reject("Veri gonderilemedi: ${e.message}", e)
-                handleUnexpectedDisconnect()
+                handleUnexpectedDisconnect(id)
             }
         }
     }
 
-    /**
-     * Baglantiyi kapatir ve tum kaynaklari serbest birakir (bellek
-     * sizintisini onlemek icin akis/soket referanslari null'a cekilir).
-     */
+    /** Baglantiyi kullanici istegiyle kapatir ve kaynaklari serbest birakir. */
     @PluginMethod
     fun disconnect(call: PluginCall) {
+        connectionId++ // bekleyen eski okuma/yazma hata bildirimlerini gecersiz kil
         readLoopActive = false
         closeQuietly()
         call.resolve()
@@ -281,25 +316,21 @@ class BluetoothClassicPlugin : Plugin() {
     }
 
     /**
-     * Soketten surekli okuma yapan arka plan dongusu. Gelen her veri
-     * parcasi "read" event'i olarak JS tarafina gonderilir; ham byte
-     * akisini komutlara ayirma (ELM327 "\r>" sonlandiricisina gore)
-     * JS tarafinda (obd/elm327.js) yapilir.
+     * Soketten surekli okuyan arka plan dongusu. Her veri parcasi "read" event'i olarak
+     * JS'e gider; ELM327 "\r>" ayristirmasi JS'te (obd/elm327.js) yapilir.
+     * Dongu kendi baglanti numarasini bilir: baglanti yenilenirse sessizce sonlanir.
      */
-    private fun startReadLoop() {
+    private fun startReadLoop(id: Long, sock: BluetoothSocket, stream: InputStream) {
         readLoopActive = true
-        readThread = Thread {
+        val thread = Thread {
             val buffer = ByteArray(1024)
-            while (readLoopActive) {
+            while (readLoopActive && id == connectionId) {
                 try {
-                    val stream = inputStream ?: throw IOException("inputStream null")
                     val bytesRead = stream.read(buffer)
-                    if (bytesRead == -1) {
-                        throw IOException("Akis kapandi (bytesRead == -1)")
-                    }
-                    val chunk = String(buffer, 0, bytesRead)
+                    if (bytesRead == -1) throw IOException("Akis kapandi (bytesRead == -1)")
+                    if (id != connectionId) break
                     val payload = JSObject()
-                    payload.put("data", chunk)
+                    payload.put("data", String(buffer, 0, bytesRead))
                     activity?.runOnUiThread {
                         try {
                             notifyListeners("read", payload)
@@ -308,61 +339,52 @@ class BluetoothClassicPlugin : Plugin() {
                         }
                     } ?: notifyListeners("read", payload)
                 } catch (e: IOException) {
-                    if (readLoopActive) {
-                        Log.w(TAG, "Okuma donguesunde baglanti koptu", e)
-                        handleUnexpectedDisconnect()
+                    if (readLoopActive && id == connectionId) {
+                        Log.w(TAG, "Okuma dongusunde baglanti koptu", e)
+                        handleUnexpectedDisconnect(id)
                     }
                     break
                 }
             }
         }
-        readThread?.name = "BluetoothClassicReadLoop"
-        readThread?.start()
+        thread.name = "BluetoothClassicReadLoop"
+        readThread = thread
+        thread.start()
     }
 
     /**
-     * Beklenmedik bir kopma tespit edildiginde cagrilir. JS tarafindaki
-     * bluetooth-manager.js "connectionChange" event'ini dinleyerek
-     * otomatik yeniden baglanma mantigini tetikler.
+     * Beklenmedik kopma: yalnizca GUNCEL baglanti icin ve yalnizca bir kez islenir.
+     * JS (bluetooth-manager.js) "connectionChange" ile otomatik yeniden baglanmayi baslatir.
      */
-    private fun handleUnexpectedDisconnect() {
-        readLoopActive = false
-        closeQuietly()
+    private fun handleUnexpectedDisconnect(id: Long) {
+        synchronized(connectLock) {
+            if (id != connectionId) return
+            connectionId++
+            readLoopActive = false
+            closeQuietly()
+        }
         notifyConnectionChangeOnMainThread(false, null)
     }
 
     private fun connectionState(connected: Boolean, address: String?): JSObject {
         val state = JSObject()
         state.put("connected", connected)
-        if (address != null) {
-            state.put("address", address)
-        }
+        if (address != null) state.put("address", address)
         return state
     }
 
-    /**
-     * Tum akis/soket kaynaklarini guvenli bicimde kapatir. Bellek
-     * sizintisini onlemek icin referanslar her durumda null'a cekilir.
-     */
+    /** Tum akis/soket kaynaklarini guvenle kapatir; referanslar her durumda null'a cekilir. */
     private fun closeQuietly() {
-        try {
-            inputStream?.close()
-        } catch (ignored: IOException) {
-        }
-        try {
-            outputStream?.close()
-        } catch (ignored: IOException) {
-        }
-        try {
-            socket?.close()
-        } catch (ignored: IOException) {
-        }
+        try { inputStream?.close() } catch (ignored: IOException) {}
+        try { outputStream?.close() } catch (ignored: IOException) {}
+        try { socket?.close() } catch (ignored: IOException) {}
         inputStream = null
         outputStream = null
         socket = null
     }
 
     override fun handleOnDestroy() {
+        connectionId++
         readLoopActive = false
         closeQuietly()
         executor.shutdownNow()
