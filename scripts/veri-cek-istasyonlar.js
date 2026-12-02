@@ -30,8 +30,6 @@ const BOYLAM = [25, 44];
 const karoAtla = (s, w) => (s === 35 && w !== 35 && w !== 36) || (w === 25 && s !== 40);
 const PARALEL = 2; // aynı anda çekilen karo sayısı
 const KARO_ARASI_MS = 1500;
-const EN_AZ_BEKLENEN = 8000; // OSM'de ~12.000 var; bunun altı = eksik/bozuk veri, eskisini silme.
-const EN_FAZLA_BASARISIZ_KARO = 6;
 
 const bekle = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -68,67 +66,84 @@ async function karoSorgula(s, w) {
 const yuvarla = (x) => Math.round(x * 1e5) / 1e5;
 const dosyaOku = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf-8')); } catch { return null; } };
 
+const TOPLAM_SURE_MS = 22 * 60 * 1000; // bu süre dolunca kalan karolar sonraki çalışmaya kalır
+const SUPHELI_DUSUS_ORANI = 0.5; // yeni karo eskisinin yarısından azsa (eski >= 10) yazılmaz
+
 async function calistir() {
   fs.mkdirSync(CIKIS, { recursive: true });
-  const yeniKarolar = new Map();
+  const baslangic = Date.now();
+  const eskiIndex = dosyaOku(path.join(CIKIS, 'index.json')) ?? {};
+  const karoZamani = { ...(eskiIndex.karoZamani ?? {}) }; // karo -> son başarılı güncelleme (ISO)
+  const basarili = [];
   const basarisiz = [];
+  const atlanan = [];
 
+  // En uzun süredir güncellenmeyen karo önce: yarım kalan çalışma bir sonrakinde tamamlanır.
   const isler = [];
   for (let s = ENLEM[0]; s <= ENLEM[1]; s++) for (let w = BOYLAM[0]; w <= BOYLAM[1]; w++) if (!karoAtla(s, w)) isler.push([s, w]);
+  isler.sort((x, y) => (karoZamani[`${x[0]}_${x[1]}`] ?? '').localeCompare(karoZamani[`${y[0]}_${y[1]}`] ?? ''));
 
   async function karoIsle([s, w]) {
     const anahtar = `${s}_${w}`;
+    if (Date.now() - baslangic > TOPLAM_SURE_MS) { atlanan.push(anahtar); return; }
     try {
       const satirlar = [];
       for (const el of await karoSorgula(s, w)) {
         const lat = typeof el.lat === 'number' ? el.lat : el.center?.lat;
         const lon = typeof el.lon === 'number' ? el.lon : el.center?.lon;
         if (typeof lat !== 'number' || typeof lon !== 'number') continue;
-        // Karo sınırı: bbox sorgusu kenardaki noktaları iki karoda döndürebilir; her nokta yalnız kendi karosuna yazılır.
+        // bbox sorgusu kenardaki noktaları iki karoda döndürebilir; her nokta yalnız kendi karosuna yazılır.
         if (Math.floor(lat) !== s || Math.floor(lon) !== w) continue;
         const t = el.tags ?? {};
         satirlar.push([`${el.type[0]}${el.id}`, yuvarla(lat), yuvarla(lon), t.name ?? null, t.brand ?? t.operator ?? null]);
       }
       satirlar.sort((a, b) => a[0].localeCompare(b[0]));
-      yeniKarolar.set(anahtar, satirlar);
+
+      const dosya = path.join(CIKIS, `${anahtar}.json`);
+      const eski = dosyaOku(dosya);
+      if (eski && eski.length >= 10 && satirlar.length < eski.length * SUPHELI_DUSUS_ORANI) {
+        throw new Error(`şüpheli düşüş ${eski.length} -> ${satirlar.length}`);
+      }
+      // Her karo hemen yazılır: sonraki karolar başarısız olsa bile bu ilerleme korunur.
+      if (satirlar.length) fs.writeFileSync(dosya, JSON.stringify(satirlar));
+      else if (fs.existsSync(dosya)) fs.rmSync(dosya);
+      karoZamani[anahtar] = new Date().toISOString();
+      basarili.push(anahtar);
       if (satirlar.length) console.log(`${anahtar}: ${satirlar.length}`);
     } catch (e) {
       console.warn(`Karo alınamadı (${e.message}); eski karo korunacak.`);
       basarisiz.push(anahtar);
-      const eski = dosyaOku(path.join(CIKIS, `${anahtar}.json`));
-      if (eski) yeniKarolar.set(anahtar, eski);
     }
     await bekle(KARO_ARASI_MS);
   }
 
-  // Basit havuz: PARALEL işçi sıradaki karoyu alır.
   const sira = [...isler];
   await Promise.all(Array.from({ length: PARALEL }, async () => {
     while (sira.length) await karoIsle(sira.shift());
   }));
 
-  let toplam = 0;
-  for (const satirlar of yeniKarolar.values()) toplam += satirlar.length;
-  if (basarisiz.length > EN_FAZLA_BASARISIZ_KARO || toplam < EN_AZ_BEKLENEN) {
-    throw new Error(`Yetersiz veri: ${toplam} istasyon, ${basarisiz.length} karo başarısız. Dosyalar değiştirilmedi.`);
-  }
-
-  // Yalnızca başarı doğrulandıktan sonra yaz: boş/eski karoları temizle, yenileri yaz.
+  // Dizin, diskteki gerçek karo dosyalarından üretilir.
   const sayilar = {};
-  for (const f of fs.readdirSync(CIKIS)) if (/^\d+_\d+\.json$/.test(f)) fs.rmSync(path.join(CIKIS, f));
-  for (const [anahtar, satirlar] of yeniKarolar) {
-    if (!satirlar.length) continue;
-    fs.writeFileSync(path.join(CIKIS, `${anahtar}.json`), JSON.stringify(satirlar));
-    sayilar[anahtar] = satirlar.length;
+  let toplam = 0;
+  for (const f of fs.readdirSync(CIKIS).sort()) {
+    if (!/^\d+_\d+\.json$/.test(f)) continue;
+    const n = dosyaOku(path.join(CIKIS, f))?.length ?? 0;
+    sayilar[f.replace('.json', '')] = n;
+    toplam += n;
   }
   fs.writeFileSync(path.join(CIKIS, 'index.json'), JSON.stringify({
     kaynak: 'OpenStreetMap contributors (ODbL 1.0)',
     kontrolTarihi: new Date().toISOString().slice(0, 10),
     toplam,
     basarisizKaro: basarisiz,
+    atlananKaro: atlanan,
+    karoZamani,
     karolar: sayilar,
   }));
-  console.log(`${toplam} istasyon, ${Object.keys(sayilar).length} karo yazıldı${basarisiz.length ? `, ${basarisiz.length} karo eskisiyle kaldı` : ''}.`);
+  console.log(`${basarili.length}/${isler.length} karo güncellendi, ${basarisiz.length} başarısız, ${atlanan.length} süre nedeniyle ertelendi; diskte toplam ${toplam} istasyon.`);
+
+  // Hiç ilerleme yoksa iş başarısız sayılsın (Overpass tamamen ulaşılamaz); kısmi ilerleme başarıdır.
+  if (basarili.length === 0) throw new Error('Hiçbir karo alınamadı.');
 }
 
 calistir().catch((e) => { console.error('Hata:', e.message); process.exit(1); });

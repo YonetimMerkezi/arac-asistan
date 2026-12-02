@@ -4,7 +4,7 @@ name: İstasyon Konumları Güncelle
 # (veri/istasyonlar/). Uygulama canlı sorgu başarısız olursa bu dosyaları kullanır.
 on:
   schedule:
-    - cron: '41 3 * * 0'
+    - cron: '41 3 * * 0,3'  # haftada iki kez: kısmi çalışmalar bir sonrakinde tamamlanır
   workflow_dispatch:
 
 permissions:
@@ -17,7 +17,7 @@ concurrency:
 jobs:
   guncelle:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -26,6 +26,7 @@ jobs:
       - name: İstasyonları OSM'den çek
         run: node scripts/veri-cek-istasyonlar.js
       - name: Değişiklik varsa commit + push
+        if: always()   # yarım kalan çalışmanın ilerlemesi de kaydedilsin
         run: |
           git config user.name "Akaryakit Veri Botu"
           git config user.email "actions@github.com"

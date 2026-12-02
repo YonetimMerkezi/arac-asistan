@@ -2,6 +2,7 @@
  * overpass-client.js
  * OpenStreetMap Overpass sorguları + POI worker yedeği.
  */
+import { Preferences } from '@capacitor/preferences';
 import { logWarn } from '../core/logger.js';
 
 const OVERPASS_ENDPOINTS = [
@@ -24,6 +25,61 @@ const STATIC_TILE_TTL_MS = 6 * 60 * 60 * 1000;
 /** @type {Map<string, {rows: Array, fetchedAt: number}>} Karo anahtarı -> satırlar. */
 const staticTileCache = new Map();
 
+// Cihaz önbelleği: canlı yakıt sorgusu başarılı olunca yakın çevre telefona kaydedilir;
+// internet/Overpass yokken son bilinen istasyonlar gösterilir.
+const DEVICE_CACHE_INDEX_KEY = 'sda_fuel_poi_index';
+const DEVICE_CACHE_PREFIX = 'sda_fuel_poi_';
+const DEVICE_CACHE_CELL_DEG = 0.1; // ~11 km'lik ızgara
+const DEVICE_CACHE_MAX_CELLS = 40;
+const DEVICE_CACHE_MAX_AGE_MS = 60 * 24 * 60 * 60 * 1000; // 60 gün
+
+const cellKey = (lat, lon) => `${Math.round(lat / DEVICE_CACHE_CELL_DEG)}_${Math.round(lon / DEVICE_CACHE_CELL_DEG)}`;
+
+async function saveDeviceCache(lat, lon, elements) {
+  try {
+    const key = cellKey(lat, lon);
+    const slim = elements.map((e) => ({ id: e.id, type: e.type, lat: e.lat ?? e.center?.lat, lon: e.lon ?? e.center?.lon, name: e.name ?? e.tags?.name ?? null, brand: e.brand ?? e.tags?.brand ?? e.tags?.operator ?? null }))
+      .filter((e) => typeof e.lat === 'number' && typeof e.lon === 'number');
+    await Preferences.set({ key: DEVICE_CACHE_PREFIX + key, value: JSON.stringify({ t: Date.now(), elements: slim }) });
+
+    const { value } = await Preferences.get({ key: DEVICE_CACHE_INDEX_KEY });
+    const index = (value ? JSON.parse(value) : []).filter((k) => k !== key);
+    index.push(key);
+    while (index.length > DEVICE_CACHE_MAX_CELLS) {
+      await Preferences.remove({ key: DEVICE_CACHE_PREFIX + index.shift() });
+    }
+    await Preferences.set({ key: DEVICE_CACHE_INDEX_KEY, value: JSON.stringify(index) });
+  } catch (error) {
+    logWarn('overpass-client', 'Cihaz önbelleğine yazılamadı', error);
+  }
+}
+
+async function loadDeviceCache(lat, lon, radiusMeters) {
+  try {
+    const span = Math.ceil(radiusMeters / 111320 / DEVICE_CACHE_CELL_DEG) + 1;
+    const cLa = Math.round(lat / DEVICE_CACHE_CELL_DEG);
+    const cLo = Math.round(lon / DEVICE_CACHE_CELL_DEG);
+    const seen = new Map();
+    for (let a = -span; a <= span; a++) {
+      for (let b = -span; b <= span; b++) {
+        const { value } = await Preferences.get({ key: `${DEVICE_CACHE_PREFIX}${cLa + a}_${cLo + b}` });
+        if (!value) continue;
+        const entry = JSON.parse(value);
+        if (Date.now() - entry.t > DEVICE_CACHE_MAX_AGE_MS) continue;
+        for (const e of entry.elements) {
+          const dy = (e.lat - lat) * 111320;
+          const dx = (e.lon - lon) * 111320 * Math.cos((lat * Math.PI) / 180);
+          if (Math.hypot(dx, dy) <= radiusMeters) seen.set(`${e.type}${e.id}`, e);
+        }
+      }
+    }
+    return [...seen.values()];
+  } catch (error) {
+    logWarn('overpass-client', 'Cihaz önbelleği okunamadı', error);
+    return [];
+  }
+}
+
 /**
  * Yakındaki etiketli OSM öğelerini getirir.
  * Yakıt sorgusunda Worker ile doğrudan Overpass paralel kullanılır; sonuçlar
@@ -40,12 +96,21 @@ export async function queryNearbyTaggedNodes(lat, lon, radiusMeters, tagKey, tag
 
   const [workerResults, directResults] = await Promise.all([workerPromise, directPromise]);
   const merged = mergeElements(workerResults, directResults);
-  if (merged.length > 0) return merged;
+  if (merged.length > 0) {
+    if (isFuel) void saveDeviceCache(lat, lon, merged);
+    return merged;
+  }
 
   // Yakıt dışı kategorilerde Worker sonuç vermezse doğrudan Overpass'a düş.
   if (!isFuel) return queryDirectNearby(lat, lon, radiusMeters, tagKey, tagValue);
 
-  // Yakıt: canlı kaynakların ikisi de boşsa (ağ engeli / Overpass yoğunluğu) GitHub'daki statik konumlara düş.
+  // Yakıt: canlı kaynakların ikisi de boşsa (ağ engeli / Overpass yoğunluğu) önce cihazdaki
+  // son bilinen sonuçlara, o da yoksa GitHub'daki statik konumlara düş.
+  const offline = await loadDeviceCache(lat, lon, radiusMeters);
+  if (offline.length > 0) {
+    logWarn('overpass-client', `Canlı sorgular boş; cihaz önbelleği kullanıldı (${offline.length})`);
+    return offline;
+  }
   return queryStaticFuelStations(lat, lon, radiusMeters);
 }
 
