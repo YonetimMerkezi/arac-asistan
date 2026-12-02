@@ -1,0 +1,39 @@
+name: İstasyon Konumları Güncelle
+
+# Türkiye'deki tüm akaryakıt istasyonlarının OSM konumlarını haftada bir yeniler
+# (veri/istasyonlar/). Uygulama canlı sorgu başarısız olursa bu dosyaları kullanır.
+on:
+  schedule:
+    - cron: '41 3 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: istasyon-veri
+  cancel-in-progress: false
+
+jobs:
+  guncelle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: İstasyonları OSM'den çek
+        run: node scripts/veri-cek-istasyonlar.js
+      - name: Değişiklik varsa commit + push
+        run: |
+          git config user.name "Akaryakit Veri Botu"
+          git config user.email "actions@github.com"
+          git add veri/istasyonlar
+          if git diff --cached --quiet; then
+            echo "Değişiklik yok."
+          else
+            git commit -m "İstasyon konumları güncelle: $(date -u +'%Y-%m-%d')"
+            git pull --rebase --autostash origin "${GITHUB_REF_NAME}"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi

@@ -1,17 +1,24 @@
 name: Akaryakıt Veri Güncelle
 
+# Fiyatları her 3 saatte bir günceller (veri/akaryakit/). Günde en az bir kez
+# index.json'daki kontrolTarihi değiştiği için depoda günlük etkinlik oluşur;
+# bu, GitHub'ın 60 gün işlem olmayan depolarda zamanlanmış işleri kapatmasını önler.
 on:
   schedule:
-    - cron: '0 */3 * * *'
+    - cron: '17 */3 * * *'
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: akaryakit-veri
+  cancel-in-progress: false
+
 jobs:
   guncelle:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 60
     steps:
       - name: Kodu çek
         uses: actions/checkout@v4
@@ -19,19 +26,29 @@ jobs:
       - name: Node.js kur
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
-      - name: Veriyi çek ve veri/akaryakit-veri.json'a yaz
+      - name: Fiyat verisini üret (veri/akaryakit/)
+        id: cek
+        continue-on-error: true
         run: node scripts/veri-cek-akaryakit.js
 
       - name: Değişiklik varsa commit + push
+        if: always()
         run: |
           git config user.name "Akaryakit Veri Botu"
           git config user.email "actions@github.com"
-          git add veri/akaryakit-veri.json
+          git add veri/akaryakit
           if git diff --cached --quiet; then
             echo "Değişiklik yok, commit atlanıyor."
           else
             git commit -m "Akaryakıt veri güncelle: $(date -u +'%Y-%m-%d %H:%M UTC')"
-            git push
+            git pull --rebase --autostash origin "${GITHUB_REF_NAME}"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
           fi
+
+      - name: Üretim başarısızsa işi kırmızı yap
+        if: steps.cek.outcome == 'failure'
+        run: |
+          echo "Fiyat üretimi başarısız oldu (günlüğe bakın). Eski ilçe verisi korundu."
+          exit 1
