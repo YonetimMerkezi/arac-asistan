@@ -15,7 +15,7 @@
  */
 
 import L from 'leaflet';
-import { matchStationByName, getProvinceFuelPrices, getLpgProvider, resolveLpgPrice } from '../maps/fuel-price-service.js';
+import { matchStationByName, getProvinceFuelPrices, getLpgProvider, resolveLpgPrice, getPriceFreshness } from '../maps/fuel-price-service.js';
 import { getFuelStationCache, forceRefreshFuelStationCache } from '../maps/fuel-station-cache.js';
 import { isFavoriteBrand, toggleFavoriteBrand } from '../core/favorite-brands-store.js';
 import { getAssignedBrand, assignBrand, assignLpgProvider } from '../maps/station-brand-store.js';
@@ -123,6 +123,23 @@ function lastUpdatedSuffix(fetchedAt) {
   const ageMinutes = Math.round((Date.now() - fetchedAt) / 60000);
   const ageText = ageMinutes > 0 ? `${ageMinutes} dk önce güncellendi` : 'az önce güncellendi';
   return ` (${ageText})`;
+}
+
+/**
+ * Fiyat listesinin tarihini gösteren küçük satır. Veri STALE_AFTER_DAYS'ten
+ * eskiyse uyarı rengiyle "eski olabilir" notu eklenir - kaynak (worker ya da
+ * GitHub verisi) bozulduğunda kullanıcı eski fiyata güvenmesin diye.
+ * @param {import('../maps/fuel-price-service.js').FuelStationPrice[]} prices
+ * @returns {string}
+ */
+function priceFreshnessMarkup(prices) {
+  const freshness = getPriceFreshness(prices);
+  if (!freshness) return '';
+  const warning = freshness.stale
+    ? ` - ${freshness.ageDays} gün önceki veri, güncel olmayabilir`
+    : '';
+  const style = freshness.stale ? 'margin:0 0 8px; color:var(--sda-warning);' : 'margin:0 0 8px;';
+  return `<p class="sda-card__label" style="${style}">Fiyat tarihi: ${freshness.newest}${warning}</p>`;
 }
 
 /**
@@ -575,6 +592,7 @@ export function renderRegionPriceTable(priceTableEl, stations, location, allPric
         ${iconMarkup('refresh', { size: 16 })} Güncelle
       </button>
     </div>
+    ${priceFreshnessMarkup(fullList)}
     ${ordered.map((s) => {
       const lpgResolved = resolveLpgPrice(s.dagitici, s.lpg, fullList);
       return `

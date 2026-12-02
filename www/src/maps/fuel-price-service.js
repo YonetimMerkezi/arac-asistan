@@ -26,6 +26,12 @@ const STORAGE_KEY = 'sda_fuel_worker_url';
 /** @type {number} Fiyat listesini önbellekte tutma süresi (ms) - sık sık yeniden çekmemek için. */
 const CACHE_TTL_MS = 10 * 60 * 1000; // 10 dakika
 
+/** @type {number} Worker/yedek isteği için zaman aşımı - ağ engelliyse yedeğe hızlı geçilsin diye. */
+const FETCH_TIMEOUT_MS = 7000;
+
+/** @type {number} Bu kadar günden eski fiyat verisi "eski" sayılır ve ekranda uyarılır. */
+export const STALE_AFTER_DAYS = 3;
+
 /**
  * @typedef {Object} FuelStationPrice
  * @property {string} dagitici - Marka adı (ör. "Opet", "Shell").
@@ -81,15 +87,15 @@ function istanbulSideFor(lon) {
   return lon < 29.05 ? 'İstanbul Avrupa' : 'İstanbul Anadolu';
 }
 
-/** @type {string} Sedat'ın GitHub Actions'ının periyodik ürettiği, tüm il/ilçe
- * akaryakıt fiyatlarını içeren statik yedek JSON — worker'a hiç ulaşılamazsa
- * (ör. ağ tarafında workers.dev engeli) bu denenir. */
-const STATIC_FALLBACK_URL = 'https://raw.githubusercontent.com/YonetimMerkezi/arac-asistan/main/veri/akaryakit-veri.json';
+/** @type {string} GitHub Actions'ın periyodik ürettiği, il bazında bölünmüş statik fiyat verisi
+ * (scripts/veri-cek-akaryakit.js). Worker'a ulaşılamazsa (ör. ağda workers.dev engeli) denenir.
+ * Yalnızca ihtiyaç duyulan ilin dosyası indirilir. */
+const STATIC_BASE_URL = 'https://raw.githubusercontent.com/YonetimMerkezi/arac-asistan/main/veri/akaryakit/iller/';
 
 /**
  * doviz.com'un il/ilçe adlarını URL slug'ına çevirme kuralıyla BİREBİR aynı
  * dönüşümü yapar (Türkçe karakterleri sadeleştirir, boşlukları tireye çevirir).
- * Statik yedek JSON'daki anahtarlarla eşleşmesi için gereklidir.
+ * Statik JSON'daki anahtarlarla eşleşmesi için gereklidir.
  * @param {string} ad
  * @returns {string}
  */
@@ -105,80 +111,114 @@ function slugYap(ad) {
     .replace(/^-+|-+$/g, '');
 }
 
-/** @type {{data: Object, fetchedAt: number}|null} Statik yedek JSON'un bellek içi önbelleği (tekrar tekrar indirmemek için). */
-let statikYedekOnbellek = null;
+/**
+ * Zaman aşımı olan fetch - askıda kalan bir bağlantı yedeğe geçişi geciktirmesin.
+ * @param {string} url
+ * @param {RequestInit} [options]
+ * @returns {Promise<Response>}
+ */
+async function fetchWithTimeout(url, options = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** @type {Map<string, {data: Object, fetchedAt: number}>} İl slug'ı -> statik il dosyası önbelleği. */
+const ilDosyaOnbellegi = new Map();
 
 /**
- * Statik yedek JSON'u indirir (10 dakikada bir en fazla) ve ham veriyi döndürür.
- * @returns {Promise<Object>}
+ * Bir ilin statik veri dosyasını indirir (10 dakikada bir en fazla).
+ * @param {string} il
+ * @returns {Promise<Object|null>} Dosya yoksa null.
  */
-async function statikYedekVeriyiYukle() {
-  if (!statikYedekOnbellek || Date.now() - statikYedekOnbellek.fetchedAt > CACHE_TTL_MS) {
-    const response = await fetch(STATIC_FALLBACK_URL + '?t=' + Date.now());
-    if (!response.ok) throw new Error(`Yedek JSON hatası: ${response.status}`);
-    const data = await response.json();
-    statikYedekOnbellek = { data, fetchedAt: Date.now() };
-  }
-  return statikYedekOnbellek.data;
+async function ilDosyasiniYukle(il) {
+  const ilSlug = slugYap(il);
+  const kayit = ilDosyaOnbellegi.get(ilSlug);
+  if (kayit && Date.now() - kayit.fetchedAt < CACHE_TTL_MS) return kayit.data;
+
+  // Zaman damgası: raw.githubusercontent'in kısa önbelleğini aşmak için 5 dakikalık dilim.
+  const response = await fetchWithTimeout(`${STATIC_BASE_URL}${ilSlug}.json?t=${Math.floor(Date.now() / 300000)}`);
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`Yedek JSON hatası: ${response.status}`);
+  const data = await response.json();
+  ilDosyaOnbellegi.set(ilSlug, { data, fetchedAt: Date.now() });
+  return data;
 }
 
 /**
- * Statik yedek JSON'u indirir (10 dakikada bir en fazla) ve verilen il/ilçe
- * için istasyon listesini döndürür.
+ * @param {Object} s - Statik dosyadaki istasyon satırı.
+ * @returns {FuelStationPrice}
+ */
+function satiriDonustur(s) {
+  return { dagitici: s.dagitici, benzin: s.benzin, motorin: s.motorin, lpg: s.lpg, tarih: s.tarih ?? null };
+}
+
+/**
+ * Statik il dosyasından verilen ilçenin istasyon listesini döndürür. İlçe
+ * kaydı yoksa (ya da boşsa) ilin Petrol Ofisi/Opet "özet" fiyatlarına düşer -
+ * boş liste yerine en azından büyük markaların il fiyatı görünsün diye.
  * @param {string} il
  * @param {string} ilce
  * @returns {Promise<FuelStationPrice[]>}
  */
 async function statikYedektenGetir(il, ilce) {
-  const data = await statikYedekVeriyiYukle();
+  const data = await ilDosyasiniYukle(il);
+  if (!data) throw new Error(`Yedekte il yok: ${il}`);
 
-  const ilSlug = slugYap(il);
-  const ilceSlug = slugYap(ilce);
-  const ilKaydi = data.iller?.[ilSlug];
-  const ilceKaydi = ilKaydi?.ilceler?.[ilceSlug];
-  if (!ilceKaydi) throw new Error(`Yedekte bulunamadı: ${ilSlug}/${ilceSlug}`);
+  const ilceKaydi = data.ilceler?.[slugYap(ilce)];
+  if (ilceKaydi?.istasyonlar?.length) return ilceKaydi.istasyonlar.map(satiriDonustur);
 
-  return (ilceKaydi.istasyonlar ?? []).map((s) => ({
-    dagitici: s.dagitici,
-    benzin: s.benzin,
-    motorin: s.motorin,
-    lpg: s.lpg,
-    tarih: s.tarih ?? null,
+  const ozet = Object.entries(data.ozet ?? {}).map(([dagitici, o]) => ({
+    dagitici, benzin: o.benzin ?? null, motorin: o.motorin ?? null, lpg: o.lpg ?? null, tarih: null,
   }));
+  if (ozet.length === 0) throw new Error(`Yedekte bulunamadı: ${il}/${ilce}`);
+  return ozet;
 }
 
 /**
  * Bir ilin TÜM ilçelerindeki fiyat kayıtlarını, dağıtıcı adına göre
  * tekilleştirerek (aynı dağıtıcı birden fazla ilçede varsa ilk bulunan
  * kaydı kullanarak) birleştirir. Belirli bir ilçenin fiyat listesinde
- * olmayan bir marka (ör. o ilçede raporlanan bir Opet yoksa ama ilin başka
- * bir ilçesinde varsa), "Marka Ata" listesinde yine de seçilebilsin diye
+ * olmayan bir marka, "Marka Ata" listesinde yine de seçilebilsin diye
  * kullanılır - SADECE statik yedek JSON'dan (worker'ın tek-ilçe sorgusu bu
- * genişletilmiş görünümü sağlayamaz, ilin TÜM ilçe verisi yalnızca bizim
- * periyodik ürettiğimiz JSON'da bir arada bulunuyor).
+ * genişletilmiş görünümü sağlayamaz).
  * @param {string} il
  * @returns {Promise<FuelStationPrice[]>}
  */
 export async function getProvinceFuelPrices(il) {
-  const data = await statikYedekVeriyiYukle();
-  const ilSlug = slugYap(il);
-  const ilKaydi = data.iller?.[ilSlug];
-  if (!ilKaydi) return [];
+  const data = await ilDosyasiniYukle(il).catch(() => null);
+  if (!data) return [];
 
   const birlesikMap = new Map();
-  for (const ilceKaydi of Object.values(ilKaydi.ilceler ?? {})) {
+  for (const ilceKaydi of Object.values(data.ilceler ?? {})) {
     for (const s of ilceKaydi.istasyonlar ?? []) {
       if (!s.dagitici || birlesikMap.has(s.dagitici)) continue;
-      birlesikMap.set(s.dagitici, {
-        dagitici: s.dagitici,
-        benzin: s.benzin,
-        motorin: s.motorin,
-        lpg: s.lpg,
-        tarih: s.tarih ?? null,
-      });
+      birlesikMap.set(s.dagitici, satiriDonustur(s));
     }
   }
   return Array.from(birlesikMap.values());
+}
+
+/**
+ * Fiyat listesinin ne kadar eski olduğunu hesaplar (satırlardaki "gg.aa.yyyy" tarihlerinin en yenisine göre).
+ * @param {FuelStationPrice[]} stations
+ * @returns {{newest: string, ageDays: number, stale: boolean}|null} Tarih yoksa null.
+ */
+export function getPriceFreshness(stations) {
+  let newest = null;
+  for (const s of stations ?? []) {
+    const m = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(s.tarih ?? '');
+    if (!m) continue;
+    const t = new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1])).getTime();
+    if (newest === null || t > newest.time) newest = { time: t, text: s.tarih };
+  }
+  if (!newest) return null;
+  const ageDays = Math.max(0, Math.floor((Date.now() - newest.time) / 86400000));
+  return { newest: newest.text, ageDays, stale: ageDays > STALE_AFTER_DAYS };
 }
 
 /**
@@ -205,7 +245,7 @@ export async function getFuelPrices(il, ilce, currentLon, forceRefresh = false) 
   try {
     const endpoint = await resolveWorkerEndpoint();
     const url = `${endpoint}?il=${encodeURIComponent(normalizedIl)}&ilce=${encodeURIComponent(ilce)}`;
-    const response = await fetch(url);
+    const response = await fetchWithTimeout(url);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
     const data = await response.json();
@@ -218,6 +258,12 @@ export async function getFuelPrices(il, ilce, currentLon, forceRefresh = false) 
       lpg: parseTurkishDecimal(s.lpg),
       tarih: s.tarih ?? null,
     }));
+
+    // Boş liste "başarı" sayılmaz: worker'ın kaynağı (doviz.com) işaretlemeyi
+    // değiştirdiyse worker hata vermeden BOŞ liste dönebilir; bu durumda yedeğe düş.
+    if (!stations.some((s) => s.benzin !== null || s.motorin !== null || s.lpg !== null)) {
+      throw new Error('Worker boş fiyat listesi döndürdü');
+    }
 
     cache = { key: cacheKey, fetchedAt: Date.now(), stations };
     return stations;

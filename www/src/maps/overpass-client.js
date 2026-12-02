@@ -14,6 +14,16 @@ const OVERPASS_ENDPOINTS = [
 const REQUEST_TIMEOUT_MS = 12000;
 const POI_WORKER_ENDPOINT = 'https://istasyon.sedonet23.workers.dev/';
 
+/** GitHub Actions'ın haftalık ürettiği, Türkiye'deki tüm akaryakıt istasyonlarının OSM konumları
+ * (1°x1° karolar, bkz. scripts/veri-cek-istasyonlar.js). Canlı sorgular boş dönerse son çare. */
+const STATIC_STATION_BASE = 'https://raw.githubusercontent.com/YonetimMerkezi/arac-asistan/main/veri/istasyonlar/';
+const STATIC_TILE_TIMEOUT_MS = 8000;
+const POI_WORKER_TIMEOUT_MS = 9000;
+const STATIC_TILE_TTL_MS = 6 * 60 * 60 * 1000;
+
+/** @type {Map<string, {rows: Array, fetchedAt: number}>} Karo anahtarı -> satırlar. */
+const staticTileCache = new Map();
+
 /**
  * Yakındaki etiketli OSM öğelerini getirir.
  * Yakıt sorgusunda Worker ile doğrudan Overpass paralel kullanılır; sonuçlar
@@ -34,14 +44,69 @@ export async function queryNearbyTaggedNodes(lat, lon, radiusMeters, tagKey, tag
 
   // Yakıt dışı kategorilerde Worker sonuç vermezse doğrudan Overpass'a düş.
   if (!isFuel) return queryDirectNearby(lat, lon, radiusMeters, tagKey, tagValue);
-  return [];
+
+  // Yakıt: canlı kaynakların ikisi de boşsa (ağ engeli / Overpass yoğunluğu) GitHub'daki statik konumlara düş.
+  return queryStaticFuelStations(lat, lon, radiusMeters);
+}
+
+/**
+ * Statik karolardan, verilen noktanın yarıçapındaki akaryakıt istasyonlarını döndürür.
+ * @returns {Promise<Array<{id:number,type:string,lat:number,lon:number,name:string|null,brand:string|null}>>}
+ */
+async function queryStaticFuelStations(lat, lon, radiusMeters) {
+  const dLat = radiusMeters / 111320;
+  const dLon = radiusMeters / (111320 * Math.max(0.2, Math.cos((lat * Math.PI) / 180)));
+  const keys = new Set();
+  for (const la of [lat - dLat, lat + dLat]) {
+    for (const lo of [lon - dLon, lon + dLon]) keys.add(`${Math.floor(la)}_${Math.floor(lo)}`);
+  }
+
+  const tiles = await Promise.all([...keys].map((key) => loadStaticTile(key)));
+  const typeOf = { n: 'node', w: 'way', r: 'relation' };
+  const result = [];
+  for (const rows of tiles) {
+    for (const [ref, rLat, rLon, name, brand] of rows) {
+      const dy = (rLat - lat) * 111320;
+      const dx = (rLon - lon) * 111320 * Math.cos((lat * Math.PI) / 180);
+      if (Math.hypot(dx, dy) > radiusMeters) continue;
+      result.push({ id: Number(ref.slice(1)), type: typeOf[ref[0]] ?? 'node', lat: rLat, lon: rLon, name, brand });
+    }
+  }
+  if (result.length > 0) logWarn('overpass-client', `Canlı sorgular boş; statik istasyon verisi kullanıldı (${result.length})`);
+  return result;
+}
+
+async function loadStaticTile(key) {
+  const cached = staticTileCache.get(key);
+  if (cached && Date.now() - cached.fetchedAt < STATIC_TILE_TTL_MS) return cached.rows;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), STATIC_TILE_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${STATIC_STATION_BASE}${key}.json`, { signal: controller.signal });
+    if (!response.ok) return []; // 404: o karoda istasyon yok (deniz vb.)
+    const rows = await response.json();
+    staticTileCache.set(key, { rows, fetchedAt: Date.now() });
+    return rows;
+  } catch (error) {
+    logWarn('overpass-client', `Statik istasyon karosu alınamadı: ${key}`, error);
+    return cached?.rows ?? [];
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 async function queryPoiWorker(lat, lon, radiusMeters, tagKey, tagValue) {
   try {
     const cacheBust = Date.now();
     const url = `${POI_WORKER_ENDPOINT}?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&radius=${encodeURIComponent(radiusMeters)}&tag=${encodeURIComponent(`${tagKey}=${tagValue}`)}&fresh=1&_=${cacheBust}`;
-    const response = await fetch(url, { cache: 'no-store', headers: { 'Cache-Control': 'no-cache' } });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), POI_WORKER_TIMEOUT_MS);
+    let response;
+    try {
+      response = await fetch(url, { cache: 'no-store', headers: { 'Cache-Control': 'no-cache' }, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
     if (!response.ok) {
       logWarn('overpass-client', `POI worker HTTP ${response.status}`);
       return [];
