@@ -24,6 +24,7 @@ import {
 import { getLastPosition } from '../core/gps-tracker.js';
 import { bindBackgroundServiceToggle, bindKeepAwakeToggle, bindOwnerNameInput, bindBootNotificationToggle, bindVehicleMarkerShapeSelector } from './settings-preferences-panel.js';
 import { bindBackupPanel } from './settings-backup-panel.js';
+import { updatePanelMarkup, bindUpdatePanel } from './settings-update-panel.js';
 import { bindGreetingPanel } from './settings-greeting-panel.js';
 import { createCorridor, listCorridors, deleteCorridor } from '../data/corridor-repository.js';
 import { refreshCorridors } from '../maps/average-speed-corridor.js';
@@ -161,6 +162,8 @@ function render(container) {
       <div data-greeting-fields-list></div>
     </div>
 
+    ${updatePanelMarkup()}
+
     <h3 style="margin:4px 0;">Veri Yedekleme</h3>
     <div class="sda-card" style="margin-bottom:16px;">
       <p style="font-size:0.85rem; color:var(--sda-text-muted); margin:0 0 12px;">
@@ -199,6 +202,7 @@ function render(container) {
   bindBootNotificationToggle(container);
   bindVehicleMarkerShapeSelector(container);
   bindBackupPanel(container);
+  bindUpdatePanel(container);
   bindGreetingPanel(container);
   bindCorridorForm(container);
   void renderCorridorList(container);

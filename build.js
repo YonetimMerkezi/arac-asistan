@@ -38,6 +38,9 @@ const buildOptions = {
   sourcemap: true,
   minify: !isWatch,
   logLevel: 'info',
+  // CI, APP_BUILD ortam değişkeniyle GitHub çalıştırma numarasını verir; uygulama içi güncelleme
+  // bu numarayı yayınlanan en son sürümle karşılaştırır (yerel derlemede 0).
+  define: { __APP_BUILD__: JSON.stringify(process.env.APP_BUILD || '0') },
 };
 
 /**

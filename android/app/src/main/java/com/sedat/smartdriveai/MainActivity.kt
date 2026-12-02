@@ -20,6 +20,7 @@ class MainActivity : BridgeActivity() {
         registerPlugin(BluetoothClassicPlugin::class.java)
         registerPlugin(BackgroundServicePlugin::class.java)
         registerPlugin(AppLauncherPlugin::class.java)
+        registerPlugin(AppUpdatePlugin::class.java)
         super.onCreate(savedInstanceState)
     }
 }

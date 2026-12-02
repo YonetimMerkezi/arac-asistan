@@ -36,6 +36,7 @@ import { checkMaintenanceDue } from '../maintenance/maintenance-reminder.js';
 import { initDiagnosticsView } from '../ui/diagnostics-view.js';
 import { initAiView } from '../ui/ai-view.js';
 import { initSettingsView } from '../ui/settings-view.js';
+import { startUpdateAutoCheck } from '../ui/settings-update-panel.js';
 import { initFavoriteBrandsStore } from './favorite-brands-store.js';
 import { initStationBrandStore } from '../maps/station-brand-store.js';
 import { initFuelStationCache } from '../maps/fuel-station-cache.js';
@@ -87,6 +88,7 @@ async function bootstrap() {
     initDiagnosticsView();
     initAiView();
     initSettingsView();
+    startUpdateAutoCheck();
 
     // Firebase, veritabanı hazır olduktan sonra başlatılır. Başarısızlık
     // uygulamanın yerel/offline çalışma akışını engellemez.

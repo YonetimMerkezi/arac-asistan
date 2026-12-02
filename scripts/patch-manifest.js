@@ -16,7 +16,7 @@
  * ---------------------------------------------------------------------------
  */
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 
 const MANIFEST_PATH = 'android/app/src/main/AndroidManifest.xml';
 
@@ -36,10 +36,20 @@ const REQUIRED_PERMISSIONS = [
   '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
   '    <uses-permission android:name="android.permission.WAKE_LOCK" />',
   '    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />',
+  '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
 ];
 
 /** @type {string} <application> içine (arka plan servisi) eklenecek servis kaydı. */
-const SERVICE_DECLARATION = `        <service
+const SERVICE_DECLARATION = `        <provider
+            android:name=".UpdateFileProvider"
+            android:authorities="${'$'}{applicationId}.updatefileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/update_file_paths" />
+        </provider>
+        <service
             android:name=".SmartDriveForegroundService"
             android:enabled="true"
             android:exported="false"
@@ -140,7 +150,17 @@ function patchQueries(manifest) {
   return patched;
 }
 
+function writeUpdatePaths() {
+  mkdirSync('android/app/src/main/res/xml', { recursive: true });
+  writeFileSync(
+    'android/app/src/main/res/xml/update_file_paths.xml',
+    '<?xml version="1.0" encoding="utf-8"?>\n<paths>\n    <cache-path name="updates" path="updates/" />\n</paths>\n',
+    'utf8',
+  );
+}
+
 function main() {
+  writeUpdatePaths();
   let manifest = readFileSync(MANIFEST_PATH, 'utf8');
   manifest = patchPermissions(manifest);
   manifest = patchServiceDeclaration(manifest);
