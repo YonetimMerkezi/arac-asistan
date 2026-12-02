@@ -21,6 +21,10 @@ on:
     branches: [main]
   workflow_dispatch: {}
 
+concurrency:
+  group: android-build
+  cancel-in-progress: false
+
 permissions:
   contents: write   # APK'yı GitHub Release olarak yayınlamak için (uygulama içi güncelleme)
 
@@ -163,14 +167,23 @@ jobs:
 
       - name: Uygulama içi güncelleme için GitHub Release yayınla
         if: github.ref == 'refs/heads/main'
+        # Release başarısız olsa bile APK artifact'ı zaten yüklendi; derleme başarısız görünmesin.
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="b${{ github.run_number }}"
           cp android/app/build/outputs/apk/debug/app-debug.apk "smart-drive-ai-${TAG}.apk"
           NOTES="$(git log -1 --pretty=%s)"
-          gh release create "$TAG" "smart-drive-ai-${TAG}.apk" \
-            --title "Smart Drive AI ${TAG}" --notes "$NOTES" --latest --target "${{ github.sha }}"
+          # GitHub API geçici 403/5xx verebiliyor: 4 kez, artan bekleme ile dene.
+          for attempt in 1 2 3 4; do
+            if gh release create "$TAG" "smart-drive-ai-${TAG}.apk" \
+                 --title "Smart Drive AI ${TAG}" --notes "$NOTES" --latest --target "${{ github.sha }}"; then
+              break
+            fi
+            if [ "$attempt" = "4" ]; then echo "Release oluşturulamadı"; exit 1; fi
+            sleep $((attempt * 15))
+          done
           # Yalnızca son 5 sürümü tut
           gh release list --limit 100 --json tagName -q '.[].tagName' | tail -n +6 | while read -r old; do
             gh release delete "$old" --cleanup-tag --yes || true

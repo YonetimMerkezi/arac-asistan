@@ -26,6 +26,10 @@ const GAUGE_STYLE_OPTIONS = [
   { value: 'digital-modern', label: 'Dijital Halka', desc: 'Dijital değer + dairesel seviye', icon: 'ring' },
   { value: 'hybrid', label: 'Hibrit', desc: 'Kadran + dijital değer', icon: 'hybrid' },
   { value: 'compact', label: 'Kompakt Bar', desc: 'Küçük ve hızlı seviye takibi', icon: 'bar' },
+  { value: 'neon-redline', label: 'Neon Spor', desc: 'Yanan çizgiler, neon çerçeve, redline', icon: 'neon' },
+  { value: 'led-segments', label: 'LED Şerit', desc: 'Segmentli ışıklı yay, dev rakamlar', icon: 'led' },
+  { value: 'racing-tacho', label: 'Yarış Kadranı', desc: 'Karbon zemin, krom çerçeve, kırmızı ibre', icon: 'racing' },
+  { value: 'holo-ring', label: 'Hologram', desc: 'Dönen neon halkalar, parlayan işaretçi', icon: 'holo' },
 ];
 
 const LEGACY_LABELS = {
@@ -190,7 +194,7 @@ function openGaugeStylePicker(pid, currentStyle, onSelect) {
       list.innerHTML = GAUGE_STYLE_OPTIONS.map((option) => `
         <button type="button" class="sda-style-option ${option.value === currentStyle ? 'is-active' : ''}" data-style-option="${option.value}">
           <span class="sda-style-thumb">
-            ${buildPreviewSvg(option.icon)}
+            <sda-gauge variant="${option.value}" size="sm" min="0" max="100" value="68" danger-above="88" unit="%" label=""></sda-gauge>
           </span>
           <span class="sda-style-option__copy">
             <strong>${option.label}</strong>
@@ -211,20 +215,6 @@ function openGaugeStylePicker(pid, currentStyle, onSelect) {
       });
     },
   });
-}
-
-function buildPreviewSvg(type) {
-  if (type === 'digital') {
-    return `<svg viewBox="0 0 100 70"><rect x="9" y="8" width="82" height="54" rx="10" fill="#171B21" stroke="currentColor"/><text x="50" y="45" text-anchor="middle" font-size="29" fill="currentColor">65</text></svg>`;
-  }
-  if (type === 'ring') {
-    return `<svg viewBox="0 0 100 70"><circle cx="50" cy="35" r="27" fill="none" stroke="#343B46" stroke-width="7"/><path d="M30 55 A27 27 0 1 1 72 18" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><text x="50" y="41" text-anchor="middle" font-size="17" fill="currentColor">65</text></svg>`;
-  }
-  if (type === 'bar') {
-    return `<svg viewBox="0 0 100 70"><rect x="10" y="27" width="80" height="14" rx="7" fill="#343B46"/><rect x="10" y="27" width="52" height="14" rx="7" fill="currentColor"/><text x="50" y="59" text-anchor="middle" font-size="12" fill="#9AA2AE">65%</text></svg>`;
-  }
-  const needle = type === 'classic' ? 'M50 56 L30 30' : type === 'hybrid' ? 'M50 48 L29 29' : 'M50 51 L31 31';
-  return `<svg viewBox="0 0 100 70"><path d="M18 52 A32 32 0 1 1 82 52" fill="none" stroke="#343B46" stroke-width="6"/><path d="M18 52 A32 32 0 0 1 61 22" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round"/><line x1="50" y1="48" x2="${needle.split(' ')[3] ?? '30'}" y2="${needle.split(' ')[4] ?? '30'}" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><circle cx="50" cy="48" r="5" fill="currentColor"/><text x="50" y="66" text-anchor="middle" font-size="10" fill="#9AA2AE">65</text></svg>`;
 }
 
 async function moveWidget(pid, direction) {
@@ -269,16 +259,15 @@ function injectEditPanelStyles() {
     .sda-color-list button{padding:2px;border:0;background:none}
     .sda-color-swatch{display:block;width:19px;height:19px;border-radius:50%;border:2px solid transparent;box-sizing:border-box}
     .sda-color-swatch[aria-current="true"]{border-color:#fff;box-shadow:0 0 0 2px rgba(255,255,255,.18)}
-    .sda-style-picker{display:flex;flex-direction:column;gap:9px;padding:2px}
-    .sda-style-option{display:grid;grid-template-columns:74px minmax(0,1fr) 24px;align-items:center;gap:12px;width:100%;padding:10px;border:1px solid rgba(255,255,255,.08);border-radius:15px;background:#1A1E24;color:var(--sda-text-primary,#EDEFF2);text-align:left}
+    .sda-style-picker{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:2px}
+    .sda-style-option{position:relative;display:flex;flex-direction:column;align-items:center;gap:8px;width:100%;padding:10px 8px 12px;border:1px solid rgba(255,255,255,.08);border-radius:16px;background:#1A1E24;color:var(--sda-text-primary,#EDEFF2);text-align:center}
     .sda-style-option.is-active{border-color:var(--sda-accent,#FF8A3D);box-shadow:0 0 0 1px color-mix(in srgb,var(--sda-accent,#FF8A3D) 35%,transparent)}
     .sda-style-option.is-saving{opacity:.65;pointer-events:none}
-    .sda-style-thumb{width:74px;height:58px;border-radius:11px;background:#101419;color:var(--sda-accent,#FF8A3D);display:flex;align-items:center;justify-content:center;overflow:hidden}
-    .sda-style-thumb svg{width:100%;height:100%}
-    .sda-style-option__copy{display:flex;flex-direction:column;gap:4px;min-width:0}
+    .sda-style-thumb{width:100%;padding:8px 0 2px;border-radius:12px;background:#101419;display:flex;align-items:center;justify-content:center;overflow:hidden;pointer-events:none}
+    .sda-style-option__copy{display:flex;flex-direction:column;gap:3px;min-width:0;align-items:center}
     .sda-style-option__copy strong{font-size:.9rem}
     .sda-style-option__copy small{font-size:.72rem;color:var(--sda-text-muted,#8B93A1);line-height:1.3}
-    .sda-style-check{width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:transparent;border:1px solid rgba(255,255,255,.15);font-size:.75rem}
+    .sda-style-check{position:absolute;top:8px;right:8px;width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:transparent;border:1px solid rgba(255,255,255,.15);font-size:.75rem}
     .sda-style-option.is-active .sda-style-check{background:var(--sda-accent,#FF8A3D);border-color:var(--sda-accent,#FF8A3D);color:#111}
   `;
   document.head.appendChild(style);

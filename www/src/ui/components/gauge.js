@@ -10,6 +10,10 @@
  *   digital-modern : Dairesel degrade halka + dijital okuma
  *   hybrid         : İnce yay + ibre + büyük dijital okuma
  *   compact        : Kompakt satır + degrade çubuk
+ *   neon-redline   : Neon çizgili koyu kadran, değere göre yanan çizgiler + redline
+ *   led-segments   : Segmentli LED şerit yay + dev dijital okuma
+ *   racing-tacho   : Karbon zemin, krom çerçeve, kırmızı ibre, redline kaması
+ *   holo-ring      : Hologram halkalar + parlayan işaretçi
  *
  * Eski kayıtlar: arc -> analog-modern, needle -> analog-classic,
  *                digital -> digital-card, bar -> compact
@@ -41,6 +45,7 @@ const LEGACY_ALIASES = {
 
 const VALID_VARIANTS = new Set([
   'analog-classic', 'analog-modern', 'digital-card', 'digital-modern', 'hybrid', 'compact',
+  'neon-redline', 'led-segments', 'racing-tacho', 'holo-ring',
 ]);
 
 let gaugeInstanceCounter = 0;
@@ -150,6 +155,10 @@ export class SdaGauge extends HTMLElement {
       'digital-modern': () => this.digitalRing(m),
       'digital-card': () => this.digitalCard(m),
       compact: () => this.compactRow(m),
+      'neon-redline': () => this.neonRedline(m),
+      'led-segments': () => this.ledSegments(m),
+      'racing-tacho': () => this.racingTacho(m),
+      'holo-ring': () => this.holoRing(m),
     };
 
     this.shadowRoot.innerHTML = `
@@ -162,6 +171,22 @@ export class SdaGauge extends HTMLElement {
               <stop offset="55%" style="stop-color:var(--c)"/>
               <stop offset="100%" style="stop-color:color-mix(in srgb, var(--c) 62%, white)"/>
             </linearGradient>
+            <linearGradient id="${id}-chrome" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#f6f8fa"/><stop offset="35%" stop-color="#8b929b"/>
+              <stop offset="60%" stop-color="#eceff2"/><stop offset="100%" stop-color="#5f6671"/>
+            </linearGradient>
+            <pattern id="${id}-carbon" width="4" height="4" patternUnits="userSpaceOnUse">
+              <rect width="4" height="4" fill="#0e1115"/>
+              <rect width="2" height="2" fill="#1a1f26"/><rect x="2" y="2" width="2" height="2" fill="#1a1f26"/>
+            </pattern>
+            <radialGradient id="${id}-face" cx="50%" cy="46%" r="60%">
+              <stop offset="0%" style="stop-color:color-mix(in srgb, var(--c) 16%, #0b0e13)"/>
+              <stop offset="70%" stop-color="#0b0e13"/><stop offset="100%" stop-color="#06080b"/>
+            </radialGradient>
+            <radialGradient id="${id}-glow" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" style="stop-color:color-mix(in srgb, var(--c) 30%, transparent)"/>
+              <stop offset="100%" stop-color="transparent"/>
+            </radialGradient>
           </defs>
         </svg>
         ${builders[m.variant]()}
@@ -176,6 +201,8 @@ export class SdaGauge extends HTMLElement {
       val: q('[data-val]'),
       bar: q('[data-bar]'),
       ring: q('[data-ring]'),
+      ticks: [...this.shadowRoot.querySelectorAll('[data-tick]')],
+      segs: [...this.shadowRoot.querySelectorAll('[data-seg]')],
     };
     this._shown = null; // yapı değişince animasyonu baştan değil, doğrudan hedefe oturt
   }
@@ -300,6 +327,154 @@ export class SdaGauge extends HTMLElement {
       </div>`;
   }
 
+  /** Majör + minör ölçek konumlarını (f: 0..1) ve majör değerlerini döndürür. */
+  tickPositions(m) {
+    const majors = this.scaleValues(m.min, m.max, m.unit);
+    const step = majors.length > 1 ? majors[1] - majors[0] : (m.max - m.min);
+    const list = [];
+    const seen = new Set();
+    const add = (v, major) => {
+      if (v < m.min - 1e-9 || v > m.max + 1e-9) return;
+      const key = v.toFixed(4);
+      if (seen.has(key)) return;
+      seen.add(key);
+      list.push({ v, f: this.fractionOf(v, m), major });
+    };
+    for (const v of majors) add(v, true);
+    if (majors.length > 1) {
+      for (let v = majors[0] - step; v <= m.max + step; v += step / 4) add(Number(v.toFixed(6)), false);
+    }
+    return { list: list.sort((a, b) => a.f - b.f), majors };
+  }
+
+  neonRedline(m) {
+    const { list, majors } = this.tickPositions(m);
+    const dangerF = m.dangerAbove !== null ? this.fractionOf(m.dangerAbove, m) : 2;
+    const ticks = list.map((t) => {
+      const a = ARC_START_DEGREE + ARC_DEGREES * t.f;
+      const p1 = point(61, a);
+      const p2 = point(t.major ? 48 : 53, a);
+      return `<line data-tick data-f="${t.f.toFixed(4)}" data-danger="${t.f >= dangerF ? 1 : 0}" class="nt${t.major ? ' nt-major' : ''}" x1="${p1.x.toFixed(2)}" y1="${p1.y.toFixed(2)}" x2="${p2.x.toFixed(2)}" y2="${p2.y.toFixed(2)}"/>`;
+    }).join('');
+    const labels = majors.map((v) => {
+      const t = point(35, ARC_START_DEGREE + ARC_DEGREES * this.fractionOf(v, m));
+      return `<text class="scale-text scale-text--neon" x="${t.x.toFixed(2)}" y="${(t.y + 1.8).toFixed(2)}" text-anchor="middle">${this.formatScale(v)}</text>`;
+    }).join('');
+    return `
+      <div class="wrap">
+        <svg viewBox="0 0 160 160" aria-hidden="true">
+          <circle cx="80" cy="80" r="75" fill="url(#${this._uid}-face)"/>
+          <circle cx="80" cy="80" r="75" class="neon-rim"/>
+          <circle cx="80" cy="80" r="70" class="neon-rim-inner"/>
+          ${ticks}
+          ${labels}
+          <g data-needle>
+            <line x1="${80 - 15}" y1="80" x2="${80 + 50}" y2="80" class="neon-needle"/>
+            <circle cx="${80 + 50}" cy="80" r="2.2" class="needle-dot"/>
+          </g>
+          <circle cx="80" cy="80" r="7.5" class="neon-hub"/>
+          <circle cx="80" cy="80" r="2.6" class="hub"/>
+        </svg>
+        <div class="readout" style="justify-content:flex-end;padding-bottom:7%;">
+          <span class="val val--glow" data-val style="--fs:${m.size === 'lg' ? 14 : 12.5}cqw">--</span>
+          <span class="unit">${escapeHtml(m.unit)}</span>
+        </div>
+      </div>`;
+  }
+
+  ledSegments(m) {
+    const N = 40;
+    const gap = 0.006;
+    const dangerF = m.dangerAbove !== null ? this.fractionOf(m.dangerAbove, m) : 2;
+    const segs = [];
+    for (let i = 0; i < N; i += 1) {
+      const f0 = i / N + gap;
+      const f1 = (i + 1) / N - gap;
+      const center = (i + 0.5) / N;
+      const d = arcBetween(C.r, f0, f1);
+      if (!d) continue;
+      segs.push(`<path data-seg data-f="${center.toFixed(4)}" data-danger="${center >= dangerF ? 1 : 0}" d="${d}" class="seg" style="--so:${(0.5 + 0.5 * center).toFixed(2)}" stroke-width="10"/>`);
+    }
+    const lo = point(C.r, ARC_START_DEGREE);
+    const hi = point(C.r, ARC_START_DEGREE + ARC_DEGREES);
+    return `
+      <div class="wrap">
+        <svg viewBox="0 0 160 160" aria-hidden="true">
+          <circle cx="80" cy="80" r="46" fill="url(#${this._uid}-glow)"/>
+          <path d="${arcBetween(C.r + 9, 0, 1)}" class="seg-hair" stroke-width="1"/>
+          <path d="${arcBetween(C.r - 9, 0, 1)}" class="seg-hair" stroke-width="1"/>
+          ${segs.join('')}
+          <text class="scale-text" x="${lo.x.toFixed(1)}" y="${(lo.y + 12).toFixed(1)}" text-anchor="middle">${this.formatScale(m.min)}</text>
+          <text class="scale-text" x="${hi.x.toFixed(1)}" y="${(hi.y + 12).toFixed(1)}" text-anchor="middle">${this.formatScale(m.max)}</text>
+        </svg>
+        <div class="readout">
+          <span class="val val--glow" data-val style="--fs:${m.size === 'lg' ? 25 : 22}cqw">--</span>
+          <span class="unit">${escapeHtml(m.unit)}</span>
+        </div>
+      </div>`;
+  }
+
+  racingTacho(m) {
+    const id = this._uid;
+    const { list, majors } = this.tickPositions(m);
+    const ticks = list.map((t) => {
+      const a = ARC_START_DEGREE + ARC_DEGREES * t.f;
+      const p1 = point(61, a);
+      const p2 = point(t.major ? 50 : 55, a);
+      return `<line class="${t.major ? 'rt-major' : 'rt-minor'}" x1="${p1.x.toFixed(2)}" y1="${p1.y.toFixed(2)}" x2="${p2.x.toFixed(2)}" y2="${p2.y.toFixed(2)}"/>`;
+    }).join('');
+    const labels = majors.map((v) => {
+      const t = point(40, ARC_START_DEGREE + ARC_DEGREES * this.fractionOf(v, m));
+      return `<text class="rt-num" x="${t.x.toFixed(2)}" y="${(t.y + 2.8).toFixed(2)}" text-anchor="middle">${this.formatScale(v)}</text>`;
+    }).join('');
+    const redline = m.dangerAbove !== null && m.dangerAbove < m.max
+      ? `<path d="${arcBetween(66, this.fractionOf(m.dangerAbove, m), 1)}" class="rt-redline" stroke-width="5"/>` : '';
+    return `
+      <div class="wrap">
+        <svg viewBox="0 0 160 160" aria-hidden="true">
+          <circle cx="80" cy="80" r="77" fill="url(#${id}-chrome)"/>
+          <circle cx="80" cy="80" r="73" fill="#07090c"/>
+          <circle cx="80" cy="80" r="71" fill="url(#${id}-carbon)"/>
+          <circle cx="80" cy="80" r="71" fill="none" stroke="rgba(255,255,255,.12)" stroke-width="1"/>
+          ${redline}
+          ${ticks}
+          ${labels}
+          <rect x="62" y="107" width="36" height="25" rx="5" fill="#04060a" stroke="#2c333b" stroke-width="1"/>
+          <g data-needle>
+            <path d="M ${80 - 14} ${80 - 3.2} L ${80 + 62} 80 L ${80 - 14} ${80 + 3.2} Z" class="rt-needle"/>
+          </g>
+          <circle cx="80" cy="80" r="10" fill="url(#${id}-chrome)"/>
+          <circle cx="80" cy="80" r="5.5" fill="#0b0e12"/>
+          <circle cx="80" cy="80" r="2" class="hub"/>
+        </svg>
+        <div class="readout" style="justify-content:flex-end;padding-bottom:8%;">
+          <span class="val val--digital" data-val style="--fs:${m.size === 'lg' ? 8.2 : 7.8}cqw">--</span>
+          <span class="unit unit--tiny">${escapeHtml(m.unit)}</span>
+        </div>
+      </div>`;
+  }
+
+  holoRing(m) {
+    const id = this._uid;
+    const dz = this.dangerZone(m, 4).replace('class="danger-zone"', 'class="danger-zone danger-zone--holo"');
+    return `
+      <div class="wrap">
+        <svg viewBox="0 0 160 160" aria-hidden="true">
+          <circle cx="80" cy="80" r="52" fill="url(#${id}-glow)"/>
+          <g class="holo-spin"><circle cx="80" cy="80" r="74" class="holo-dash"/></g>
+          <g class="holo-spin holo-spin--rev"><circle cx="80" cy="80" r="55" class="holo-dash holo-dash--fine"/></g>
+          <path d="${arcBetween(C.r + 5, 0, 1)}" class="track" stroke-width="2.4"/>
+          ${dz}
+          <path data-arc d="${arcBetween(C.r + 5, 0, 1)}" pathLength="1000" class="value-arc" stroke="url(#${id}-grad)" stroke-width="4.6"/>
+          <g data-needle><circle cx="${80 + C.r + 5}" cy="80" r="5" class="needle-dot"/></g>
+        </svg>
+        <div class="readout">
+          <span class="val val--glow" data-val style="--fs:${m.size === 'lg' ? 24 : 21}cqw">--</span>
+          <span class="unit">${escapeHtml(m.unit)}</span>
+        </div>
+      </div>`;
+  }
+
   // -------------------------------------------------------------- dynamic ---
 
   applyState(m) {
@@ -352,6 +527,12 @@ export class SdaGauge extends HTMLElement {
     }
     if (r.needle) r.needle.setAttribute('transform', `rotate(${(ARC_START_DEGREE + ARC_DEGREES * f).toFixed(2)} 80 80)`);
     if (r.bar) r.bar.style.width = `${(f * 100).toFixed(1)}%`;
+    if (r.ticks?.length) {
+      for (const t of r.ticks) t.classList.toggle('on', !noData && Number(t.dataset.f) <= f + 1e-6);
+    }
+    if (r.segs?.length) {
+      for (const g of r.segs) g.classList.toggle('on', !noData && Number(g.dataset.f) <= f);
+    }
     if (r.val) r.val.textContent = noData ? '--' : this.formatValue(v);
   }
 
@@ -458,6 +639,44 @@ export class SdaGauge extends HTMLElement {
       .bar-fill { height:100%; width:0; border-radius:99px; background:linear-gradient(90deg, color-mix(in srgb, var(--c) 65%, black), var(--c));
                   box-shadow:0 0 10px color-mix(in srgb, var(--c) 55%, transparent); transition:background .3s ease; }
       .bar-danger { position:absolute; top:-3px; width:2px; height:14px; border-radius:2px; background:var(--sda-danger,#FF5A5F); opacity:.75; }
+
+      /* ---- Neon Spor ---- */
+      .neon-rim { fill:none; stroke:var(--c); stroke-width:1.6; filter:drop-shadow(0 0 4px var(--c)); opacity:.9; }
+      .neon-rim-inner { fill:none; stroke:rgba(255,255,255,.08); stroke-width:1; }
+      .nt { stroke:#6b7480; stroke-width:1.1; stroke-linecap:round; opacity:.5; transition:stroke .2s, opacity .2s; }
+      .nt-major { stroke-width:2; }
+      .nt.on { stroke:var(--c); opacity:1; filter:drop-shadow(0 0 2.5px var(--c)); }
+      .nt.on[data-danger="1"] { stroke:var(--sda-danger,#FF5A5F); filter:drop-shadow(0 0 3px var(--sda-danger,#FF5A5F)); }
+      .scale-text--neon { fill:#aeb6c2; font-size:5.6px; }
+      .neon-needle { stroke:var(--c); stroke-width:2.2; stroke-linecap:round; filter:drop-shadow(0 0 3px var(--c)); }
+      .neon-hub { fill:#0b0e13; stroke:var(--c); stroke-width:1.8; filter:drop-shadow(0 0 3px var(--c)); }
+      [data-variant="neon-redline"] .val, [data-variant="led-segments"] .val, [data-variant="holo-ring"] .val { color:#f4f6f9; }
+      [data-variant="neon-redline"] .unit, [data-variant="led-segments"] .unit, [data-variant="holo-ring"] .unit { color:#9ca5b2; }
+      .val--glow { text-shadow:0 0 14px color-mix(in srgb, var(--c) 70%, transparent), 0 0 3px color-mix(in srgb, var(--c) 60%, transparent); }
+
+      /* ---- LED Şerit ---- */
+      .seg { fill:none; stroke:rgba(255,255,255,.1); stroke-linecap:butt; transition:stroke .15s, filter .15s; }
+      .seg.on { stroke:var(--c); opacity:var(--so,1); filter:drop-shadow(0 0 3.5px var(--c)); }
+      .seg.on[data-danger="1"] { stroke:var(--sda-danger,#FF5A5F); opacity:1; filter:drop-shadow(0 0 4px var(--sda-danger,#FF5A5F)); }
+      .seg-hair { fill:none; stroke:rgba(255,255,255,.09); }
+
+      /* ---- Yarış Kadranı ---- */
+      .rt-major { stroke:#fff; stroke-width:2.1; stroke-linecap:round; }
+      .rt-minor { stroke:#8e97a3; stroke-width:1; stroke-linecap:round; }
+      .rt-num { fill:#fff; font-size:9px; font-weight:800; font-style:italic; font-family:var(--sda-font-body,Inter,sans-serif); }
+      .rt-redline { fill:none; stroke:#ff2d3a; stroke-linecap:butt; filter:drop-shadow(0 0 3px rgba(255,45,58,.7)); }
+      .rt-needle { fill:var(--c); stroke:#fff; stroke-width:.5; filter:drop-shadow(0 1px 2.5px rgba(0,0,0,.8)); }
+      .val--digital { color:var(--c) !important; font-weight:700; letter-spacing:.02em; text-shadow:0 0 8px color-mix(in srgb, var(--c) 60%, transparent); }
+      .unit--tiny { font-size:5cqw; margin-top:.15em; color:#8e97a3 !important; }
+
+      /* ---- Hologram ---- */
+      .holo-dash { fill:none; stroke:var(--c); stroke-width:1.2; stroke-dasharray:.8 3.6; stroke-linecap:round; opacity:.55; }
+      .holo-dash--fine { stroke-dasharray:.5 2.4; opacity:.35; }
+      .holo-spin { transform-origin:80px 80px; animation:sda-holo-spin 46s linear infinite; }
+      .holo-spin--rev { animation-duration:70s; animation-direction:reverse; }
+      @keyframes sda-holo-spin { to { transform:rotate(360deg); } }
+      .danger-zone--holo { opacity:.75; }
+      @media (prefers-reduced-motion: reduce) { .holo-spin { animation:none; } }
     `;
   }
 }
