@@ -26,7 +26,8 @@ const AYNALAR = [
 // zorluyor (502/zaman aşımı); bu yüzden çıktıyla aynı 1°x1° karolar tek tek sorgulanır.
 const ENLEM = [35, 41];
 const BOYLAM = [25, 44];
-const KARO_ARASI_MS = 1200;
+const PARALEL = 4; // aynı anda çekilen karo sayısı
+const KARO_ARASI_MS = 500;
 const EN_AZ_BEKLENEN = 8000; // OSM'de ~12.000 var; bunun altı = eksik/bozuk veri, eskisini silme.
 const EN_FAZLA_BASARISIZ_KARO = 6;
 
@@ -34,12 +35,12 @@ const bekle = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Tek bir karo için istasyonları getirir; aynalar arasında dener. */
 async function karoSorgula(s, w) {
-  const sorgu = `[out:json][timeout:60];area["ISO3166-1"="TR"][admin_level=2]->.a;nwr[amenity=fuel](area.a)(${s},${w},${s + 1},${w + 1});out center tags;`;
+  const sorgu = `[out:json][timeout:30];area(3600174737)->.a;nwr[amenity=fuel](area.a)(${s},${w},${s + 1},${w + 1});out center tags;`;
   let son;
-  for (let tur = 0; tur < 2; tur++) {
+  for (let tur = 0; tur < 1; tur++) {
     for (const ayna of AYNALAR) {
       const dc = new AbortController();
-      const zt = setTimeout(() => dc.abort(), 75000);
+      const zt = setTimeout(() => dc.abort(), 40000);
       try {
         const r = await fetch(ayna, {
           method: 'POST',
@@ -53,7 +54,7 @@ async function karoSorgula(s, w) {
         return veri.elements ?? [];
       } catch (e) {
         son = e;
-        await bekle(2500);
+        await bekle(1000);
       } finally {
         clearTimeout(zt);
       }
@@ -70,32 +71,39 @@ async function calistir() {
   const yeniKarolar = new Map();
   const basarisiz = [];
 
-  for (let s = ENLEM[0]; s <= ENLEM[1]; s++) {
-    for (let w = BOYLAM[0]; w <= BOYLAM[1]; w++) {
-      const anahtar = `${s}_${w}`;
-      try {
-        const satirlar = [];
-        for (const el of await karoSorgula(s, w)) {
-          const lat = typeof el.lat === 'number' ? el.lat : el.center?.lat;
-          const lon = typeof el.lon === 'number' ? el.lon : el.center?.lon;
-          if (typeof lat !== 'number' || typeof lon !== 'number') continue;
-          // Karo sınırı: bbox sorgusu kenardaki noktaları iki karoda döndürebilir; her nokta yalnız kendi karosuna yazılır.
-          if (Math.floor(lat) !== s || Math.floor(lon) !== w) continue;
-          const t = el.tags ?? {};
-          satirlar.push([`${el.type[0]}${el.id}`, yuvarla(lat), yuvarla(lon), t.name ?? null, t.brand ?? t.operator ?? null]);
-        }
-        satirlar.sort((a, b) => a[0].localeCompare(b[0]));
-        yeniKarolar.set(anahtar, satirlar);
-        if (satirlar.length) console.log(`${anahtar}: ${satirlar.length}`);
-      } catch (e) {
-        console.warn(`Karo alınamadı (${e.message}); eski karo korunacak.`);
-        basarisiz.push(anahtar);
-        const eski = dosyaOku(path.join(CIKIS, `${anahtar}.json`));
-        if (eski) yeniKarolar.set(anahtar, eski);
+  const isler = [];
+  for (let s = ENLEM[0]; s <= ENLEM[1]; s++) for (let w = BOYLAM[0]; w <= BOYLAM[1]; w++) isler.push([s, w]);
+
+  async function karoIsle([s, w]) {
+    const anahtar = `${s}_${w}`;
+    try {
+      const satirlar = [];
+      for (const el of await karoSorgula(s, w)) {
+        const lat = typeof el.lat === 'number' ? el.lat : el.center?.lat;
+        const lon = typeof el.lon === 'number' ? el.lon : el.center?.lon;
+        if (typeof lat !== 'number' || typeof lon !== 'number') continue;
+        // Karo sınırı: bbox sorgusu kenardaki noktaları iki karoda döndürebilir; her nokta yalnız kendi karosuna yazılır.
+        if (Math.floor(lat) !== s || Math.floor(lon) !== w) continue;
+        const t = el.tags ?? {};
+        satirlar.push([`${el.type[0]}${el.id}`, yuvarla(lat), yuvarla(lon), t.name ?? null, t.brand ?? t.operator ?? null]);
       }
-      await bekle(KARO_ARASI_MS);
+      satirlar.sort((a, b) => a[0].localeCompare(b[0]));
+      yeniKarolar.set(anahtar, satirlar);
+      if (satirlar.length) console.log(`${anahtar}: ${satirlar.length}`);
+    } catch (e) {
+      console.warn(`Karo alınamadı (${e.message}); eski karo korunacak.`);
+      basarisiz.push(anahtar);
+      const eski = dosyaOku(path.join(CIKIS, `${anahtar}.json`));
+      if (eski) yeniKarolar.set(anahtar, eski);
     }
+    await bekle(KARO_ARASI_MS);
   }
+
+  // Basit havuz: PARALEL işçi sıradaki karoyu alır.
+  const sira = [...isler];
+  await Promise.all(Array.from({ length: PARALEL }, async () => {
+    while (sira.length) await karoIsle(sira.shift());
+  }));
 
   let toplam = 0;
   for (const satirlar of yeniKarolar.values()) toplam += satirlar.length;
