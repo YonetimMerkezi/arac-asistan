@@ -26,6 +26,8 @@ const AYNALAR = [
 // zorluyor (502/zaman aşımı); bu yüzden çıktıyla aynı 1°x1° karolar tek tek sorgulanır.
 const ENLEM = [35, 41];
 const BOYLAM = [25, 44];
+// Denizdeki / ülke dışındaki karolar boşuna zaman kaybettirmesin (Türkiye ~35.8-42.1°K, 25.6-44.8°D).
+const karoAtla = (s, w) => (s === 35 && w !== 35 && w !== 36) || (w === 25 && s !== 40);
 const PARALEL = 4; // aynı anda çekilen karo sayısı
 const KARO_ARASI_MS = 500;
 const EN_AZ_BEKLENEN = 8000; // OSM'de ~12.000 var; bunun altı = eksik/bozuk veri, eskisini silme.
@@ -72,7 +74,7 @@ async function calistir() {
   const basarisiz = [];
 
   const isler = [];
-  for (let s = ENLEM[0]; s <= ENLEM[1]; s++) for (let w = BOYLAM[0]; w <= BOYLAM[1]; w++) isler.push([s, w]);
+  for (let s = ENLEM[0]; s <= ENLEM[1]; s++) for (let w = BOYLAM[0]; w <= BOYLAM[1]; w++) if (!karoAtla(s, w)) isler.push([s, w]);
 
   async function karoIsle([s, w]) {
     const anahtar = `${s}_${w}`;
