@@ -28,8 +28,8 @@ const ENLEM = [35, 41];
 const BOYLAM = [25, 44];
 // Denizdeki / ülke dışındaki karolar boşuna zaman kaybettirmesin (Türkiye ~35.8-42.1°K, 25.6-44.8°D).
 const karoAtla = (s, w) => (s === 35 && w !== 35 && w !== 36) || (w === 25 && s !== 40);
-const PARALEL = 4; // aynı anda çekilen karo sayısı
-const KARO_ARASI_MS = 500;
+const PARALEL = 2; // aynı anda çekilen karo sayısı
+const KARO_ARASI_MS = 1500;
 const EN_AZ_BEKLENEN = 8000; // OSM'de ~12.000 var; bunun altı = eksik/bozuk veri, eskisini silme.
 const EN_FAZLA_BASARISIZ_KARO = 6;
 
@@ -37,12 +37,12 @@ const bekle = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Tek bir karo için istasyonları getirir; aynalar arasında dener. */
 async function karoSorgula(s, w) {
-  const sorgu = `[out:json][timeout:30];area(3600174737)->.a;nwr[amenity=fuel](area.a)(${s},${w},${s + 1},${w + 1});out center tags;`;
+  const sorgu = `[out:json][timeout:55];area(3600174737)->.a;nwr[amenity=fuel](${s},${w},${s + 1},${w + 1})(area.a);out center tags;`;
   let son;
   for (let tur = 0; tur < 1; tur++) {
     for (const ayna of AYNALAR) {
       const dc = new AbortController();
-      const zt = setTimeout(() => dc.abort(), 40000);
+      const zt = setTimeout(() => dc.abort(), 65000);
       try {
         const r = await fetch(ayna, {
           method: 'POST',
