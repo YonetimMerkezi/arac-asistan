@@ -24,16 +24,16 @@ import { logError, logInfo, logWarn } from '../core/logger.js';
 const SAVED_DEVICE_KEY = 'sda_paired_obd_device';
 
 /** @type {number} Yeniden bağlanma denemeleri arası başlangıç gecikmesi (ms). */
-const RECONNECT_BASE_DELAY_MS = 2000;
+const RECONNECT_BASE_DELAY_MS = 400;
 
 /** @type {number} Üstel geri çekilmenin tavan değeri (ms). */
-const RECONNECT_MAX_DELAY_MS = 30000;
+const RECONNECT_MAX_DELAY_MS = 3000;
 
 /** @type {number} Bir bağlanma girişiminin (native tarafta 3 deneme dahil) azami süresi (ms). */
 const CONNECT_TIMEOUT_MS = 50000;
 
 /** @type {number} İki "zorla yeniden bağlan" arasındaki asgari süre (ms) - bağlantı fırtınasını önler. */
-const FORCE_RECONNECT_MIN_GAP_MS = 15000;
+const FORCE_RECONNECT_MIN_GAP_MS = 2500;
 
 /** @type {number} Bu süreden (ms) uzun süre veri gelmezse bağlantı "zayıf" sayılır. */
 const WEAK_SIGNAL_THRESHOLD_MS = 4000;

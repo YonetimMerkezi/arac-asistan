@@ -302,7 +302,7 @@ export async function runInitSequence() {
 
   // E0 eko kapalı, L0 satır sonu yok, S1 boşluklu hex (ayrıştırma buna dayanır), H0 başlık yok,
   // AT1 uyarlamalı zamanlama, SP0 otomatik protokol.
-  for (const command of ['ATE0', 'ATL0', 'ATS1', 'ATH0', 'ATAT1', 'ATSP0']) {
+  for (const command of ['ATE0', 'ATL0', 'ATS1', 'ATH0', 'ATAT2', 'ATSP0']) {
     try {
       await sendCommand(command);
     } catch (error) {
@@ -360,6 +360,9 @@ export async function discoverSupportedPids() {
  * @param {string} pidHex - İki haneli hex PID kodu, ör. "0C".
  * @returns {Promise<{name: string, unit: string, value: number}|null>}
  */
+/** @type {boolean} PID komutlarına yanıt sayısı eklensin mi (hızlı mod). */
+let useResponseCount = true;
+
 export async function queryPid(pidHex) {
   const definition = PID_DEFINITIONS[pidHex];
   if (!definition) {
@@ -367,7 +370,13 @@ export async function queryPid(pidHex) {
     return null;
   }
 
-  const response = await sendCommand(`01${pidHex}`);
+  // Komutun sonuna beklenen yanıt sayısı ("1") eklenir: ELM327, zaman aşımını beklemeden ilk yanıtta döner
+  // (okuma süresi kabaca yarıya iner). "?" dönen eski/klon adaptörlerde bir kez kapatılır.
+  let response = await sendCommand(useResponseCount ? `01${pidHex}1` : `01${pidHex}`);
+  if (useResponseCount && /\?/.test(response ?? '')) {
+    useResponseCount = false;
+    response = await sendCommand(`01${pidHex}`);
+  }
 
   if (classifyResponse(response) === 'ecu-error') {
     noteEcuError();

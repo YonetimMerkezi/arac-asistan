@@ -37,7 +37,12 @@ import { getDashboardConfig, onDashboardConfigChange } from '../core/dashboard-c
 import { logWarn } from '../core/logger.js';
 
 /** @type {number} PID döngüsü tamamlandıktan sonraki bekleme (ms). Çok sık sorgu ELM327'yi tıkar. */
-const POLL_INTERVAL_MS = 180;
+const POLL_INTERVAL_MS = 15;
+
+/** Her turda okunan hızlı PID'ler (devir, hız, yük, gaz); diğerleri her SLOW_EVERY turda bir okunur. */
+const FAST_PIDS = new Set(['0C', '0D', '04', '11']);
+const SLOW_EVERY = 5;
+let passCounter = 0;
 
 /** @type {boolean} Poll döngüsünün aktif olup olmadığı (bağlantı koptuğunda durdurulur). */
 let pollingActive = false;
@@ -334,11 +339,15 @@ async function startPolling() {
 
     const config = getDashboardConfig();
     let successes = 0;
+    passCounter += 1;
 
     for (const instance of config.widgets) {
       if (!alive() || editMode) break;
       const def = getWidgetDefinition(instance.pid);
       if (!def) continue;
+      // Yavaş değişen değerler (sıcaklık, yakıt, voltaj) her turda sorgulanmaz; hızlı değerler anlık kalır.
+      const everRead = lastUpdateAt.has(def.pid);
+      if (everRead && !FAST_PIDS.has(def.pid) && passCounter % SLOW_EVERY !== 0) continue;
 
       try {
         if (def.requiresPids) {

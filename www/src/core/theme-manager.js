@@ -70,6 +70,13 @@ function applyToDocument(settings) {
 
   const pkg = getThemePackage(settings.packageId);
   root.setAttribute('data-style', pkg.styleId);
+  if (pkg.baseTheme) {
+    // Paket kendi temasını zorlar (Açık Gündüz = açık, Yarış Karbon = koyu).
+    root.setAttribute('data-theme', pkg.baseTheme);
+    root.setAttribute('data-force-theme', pkg.baseTheme);
+  } else {
+    root.removeAttribute('data-force-theme');
+  }
 
   const accentHue = settings.accentHue ?? pkg.accentHue;
   const accentHue2 = settings.accentHue !== null
@@ -104,6 +111,7 @@ function manageAutoModeInterval(mode) {
 
   autoModeInterval = setInterval(() => {
     const root = document.documentElement;
+    if (root.hasAttribute('data-force-theme')) return;
     const shouldBeDark = isNighttimeNow();
     const isDark = root.getAttribute('data-theme') === 'dark';
     if (shouldBeDark !== isDark) {

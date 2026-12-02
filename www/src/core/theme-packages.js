@@ -21,36 +21,39 @@
  * @property {string} label - Türkçe görünen ad.
  * @property {number} accentHue - 0-360, birincil vurgu rengi.
  * @property {number} accentHue2 - 0-360, ikincil vurgu rengi.
- * @property {string} styleId - theme.css'te `[data-style="..."]` ile eşleşir.
+ * @property {string} styleId - base.css'te `[data-style="..."]` ile eşleşir.
+ * @property {'light'|'dark'} [baseTheme] - Varsa, paket bu temayı zorlar (ör. Açık Gündüz her zaman açık).
  */
 
 /** @type {ThemePackage[]} */
 export const THEME_PACKAGES = [
   {
-    id: 'klasik',
-    label: 'Klasik (Kehribar)',
-    accentHue: 28,
+    id: 'gece-cami',
+    label: 'Gece Camı (Kehribar)',
+    accentHue: 36,
     accentHue2: 187,
-    styleId: 'klasik',
+    styleId: 'gece-cami',
   },
   {
-    id: 'neon',
-    label: 'Neon (Yeşil/Mavi)',
-    accentHue: 142,
-    accentHue2: 199,
-    styleId: 'neon',
+    id: 'gunduz',
+    label: 'Açık Gündüz (Camgöbeği)',
+    accentHue: 188,
+    accentHue2: 28,
+    styleId: 'gunduz',
+    baseTheme: 'light',
   },
   {
-    id: 'gunbatimi',
-    label: 'Gün Batımı',
-    accentHue: 12,
-    accentHue2: 291,
-    styleId: 'gunbatimi',
+    id: 'yaris',
+    label: 'Yarış Karbon (Kırmızı)',
+    accentHue: 4,
+    accentHue2: 160,
+    styleId: 'yaris',
+    baseTheme: 'dark',
   },
 ];
 
 /** @type {string} Varsayılan paket id'si. */
-export const DEFAULT_PACKAGE_ID = 'klasik';
+export const DEFAULT_PACKAGE_ID = 'gece-cami';
 
 /**
  * Bir paket id'sine karşılık gelen tanımı döndürür.
