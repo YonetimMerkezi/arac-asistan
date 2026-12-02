@@ -22,61 +22,92 @@ const AYNALAR = [
   'https://overpass.private.coffee/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
 ];
-const SORGU = '[out:json][timeout:180];area["ISO3166-1"="TR"][admin_level=2]->.a;nwr[amenity=fuel](area.a);out center tags;';
-const EN_AZ_BEKLENEN = 8000; // OSM'de ~12.000 var; bunun altı = eksik/bozuk yanıt.
+// Türkiye yaklaşık 36-42°K, 26-45°D. Tüm ülkeyi tek sorguda istemek Overpass'ı
+// zorluyor (502/zaman aşımı); bu yüzden çıktıyla aynı 1°x1° karolar tek tek sorgulanır.
+const ENLEM = [35, 41];
+const BOYLAM = [25, 44];
+const KARO_ARASI_MS = 1200;
+const EN_AZ_BEKLENEN = 8000; // OSM'de ~12.000 var; bunun altı = eksik/bozuk veri, eskisini silme.
+const EN_FAZLA_BASARISIZ_KARO = 6;
 
-async function overpass() {
+const bekle = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Tek bir karo için istasyonları getirir; aynalar arasında dener. */
+async function karoSorgula(s, w) {
+  const sorgu = `[out:json][timeout:60];area["ISO3166-1"="TR"][admin_level=2]->.a;nwr[amenity=fuel](area.a)(${s},${w},${s + 1},${w + 1});out center tags;`;
   let son;
-  for (const ayna of AYNALAR) {
-    for (let deneme = 0; deneme < 2; deneme++) {
+  for (let tur = 0; tur < 2; tur++) {
+    for (const ayna of AYNALAR) {
       const dc = new AbortController();
-      const zt = setTimeout(() => dc.abort(), 200000);
+      const zt = setTimeout(() => dc.abort(), 75000);
       try {
         const r = await fetch(ayna, {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
-          body: `data=${encodeURIComponent(SORGU)}`,
+          body: `data=${encodeURIComponent(sorgu)}`,
           signal: dc.signal,
         });
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const veri = await r.json();
-        if ((veri.elements?.length ?? 0) >= EN_AZ_BEKLENEN) return veri.elements;
-        throw new Error(`Yetersiz sonuç: ${veri.elements?.length ?? 0}`);
+        if (typeof veri.remark === 'string' && /timed out|runtime error|out of memory/i.test(veri.remark)) throw new Error(veri.remark.slice(0, 80));
+        return veri.elements ?? [];
       } catch (e) {
         son = e;
-        console.warn(`${ayna} deneme ${deneme + 1} başarısız: ${e.message}`);
-        await new Promise((r) => setTimeout(r, 5000));
+        await bekle(2500);
       } finally {
         clearTimeout(zt);
       }
     }
   }
-  throw new Error(`Tüm Overpass aynaları başarısız: ${son?.message}`);
+  throw new Error(`${s}_${w}: ${son?.message}`);
 }
 
 const yuvarla = (x) => Math.round(x * 1e5) / 1e5;
+const dosyaOku = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf-8')); } catch { return null; } };
 
 async function calistir() {
-  const elemanlar = await overpass();
-  const karolar = new Map();
-  let toplam = 0;
-  for (const el of elemanlar) {
-    const lat = typeof el.lat === 'number' ? el.lat : el.center?.lat;
-    const lon = typeof el.lon === 'number' ? el.lon : el.center?.lon;
-    if (typeof lat !== 'number' || typeof lon !== 'number') continue;
-    const t = el.tags ?? {};
-    const satir = [`${el.type[0]}${el.id}`, yuvarla(lat), yuvarla(lon), t.name ?? null, t.brand ?? t.operator ?? null];
-    const anahtar = `${Math.floor(lat)}_${Math.floor(lon)}`;
-    if (!karolar.has(anahtar)) karolar.set(anahtar, []);
-    karolar.get(anahtar).push(satir);
-    toplam++;
+  fs.mkdirSync(CIKIS, { recursive: true });
+  const yeniKarolar = new Map();
+  const basarisiz = [];
+
+  for (let s = ENLEM[0]; s <= ENLEM[1]; s++) {
+    for (let w = BOYLAM[0]; w <= BOYLAM[1]; w++) {
+      const anahtar = `${s}_${w}`;
+      try {
+        const satirlar = [];
+        for (const el of await karoSorgula(s, w)) {
+          const lat = typeof el.lat === 'number' ? el.lat : el.center?.lat;
+          const lon = typeof el.lon === 'number' ? el.lon : el.center?.lon;
+          if (typeof lat !== 'number' || typeof lon !== 'number') continue;
+          // Karo sınırı: bbox sorgusu kenardaki noktaları iki karoda döndürebilir; her nokta yalnız kendi karosuna yazılır.
+          if (Math.floor(lat) !== s || Math.floor(lon) !== w) continue;
+          const t = el.tags ?? {};
+          satirlar.push([`${el.type[0]}${el.id}`, yuvarla(lat), yuvarla(lon), t.name ?? null, t.brand ?? t.operator ?? null]);
+        }
+        satirlar.sort((a, b) => a[0].localeCompare(b[0]));
+        yeniKarolar.set(anahtar, satirlar);
+        if (satirlar.length) console.log(`${anahtar}: ${satirlar.length}`);
+      } catch (e) {
+        console.warn(`Karo alınamadı (${e.message}); eski karo korunacak.`);
+        basarisiz.push(anahtar);
+        const eski = dosyaOku(path.join(CIKIS, `${anahtar}.json`));
+        if (eski) yeniKarolar.set(anahtar, eski);
+      }
+      await bekle(KARO_ARASI_MS);
+    }
   }
 
-  fs.rmSync(CIKIS, { recursive: true, force: true });
-  fs.mkdirSync(CIKIS, { recursive: true });
+  let toplam = 0;
+  for (const satirlar of yeniKarolar.values()) toplam += satirlar.length;
+  if (basarisiz.length > EN_FAZLA_BASARISIZ_KARO || toplam < EN_AZ_BEKLENEN) {
+    throw new Error(`Yetersiz veri: ${toplam} istasyon, ${basarisiz.length} karo başarısız. Dosyalar değiştirilmedi.`);
+  }
+
+  // Yalnızca başarı doğrulandıktan sonra yaz: boş/eski karoları temizle, yenileri yaz.
   const sayilar = {};
-  for (const [anahtar, satirlar] of karolar) {
-    satirlar.sort((a, b) => a[0].localeCompare(b[0]));
+  for (const f of fs.readdirSync(CIKIS)) if (/^\d+_\d+\.json$/.test(f)) fs.rmSync(path.join(CIKIS, f));
+  for (const [anahtar, satirlar] of yeniKarolar) {
+    if (!satirlar.length) continue;
     fs.writeFileSync(path.join(CIKIS, `${anahtar}.json`), JSON.stringify(satirlar));
     sayilar[anahtar] = satirlar.length;
   }
@@ -84,9 +115,10 @@ async function calistir() {
     kaynak: 'OpenStreetMap contributors (ODbL 1.0)',
     kontrolTarihi: new Date().toISOString().slice(0, 10),
     toplam,
+    basarisizKaro: basarisiz,
     karolar: sayilar,
   }));
-  console.log(`${toplam} istasyon, ${karolar.size} karo yazıldı.`);
+  console.log(`${toplam} istasyon, ${Object.keys(sayilar).length} karo yazıldı${basarisiz.length ? `, ${basarisiz.length} karo eskisiyle kaldı` : ''}.`);
 }
 
 calistir().catch((e) => { console.error('Hata:', e.message); process.exit(1); });
