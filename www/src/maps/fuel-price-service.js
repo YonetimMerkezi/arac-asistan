@@ -265,6 +265,23 @@ export async function getFuelPrices(il, ilce, currentLon, forceRefresh = false) 
       throw new Error('Worker boş fiyat listesi döndürdü');
     }
 
+    // Worker eski/yanlış veri döndürebilir (kaynağı eski kalmış olabilir; haritada LPG 35 ₺
+    // görünmesinin nedeni buydu). Statik veri 3 saatte bir yenilenir ve doğrulanır:
+    // en az worker kadar yeniyse onu tercih et.
+    const workerTazelik = getPriceFreshness(stations);
+    {
+      try {
+        const yedek = await statikYedektenGetir(normalizedIl, ilce);
+        const yedekTazelik = getPriceFreshness(yedek);
+        const yedekDahaTaze = yedekTazelik && (!workerTazelik || yedekTazelik.ageDays <= workerTazelik.ageDays);
+        if (yedekDahaTaze) {
+          logWarn('fuel-price-service', `Statik veri tercih edildi (worker: ${workerTazelik?.newest ?? 'tarihsiz'}): ${normalizedIl}/${ilce}`);
+          cache = { key: cacheKey, fetchedAt: Date.now(), stations: yedek };
+          return yedek;
+        }
+      } catch { /* yedek yoksa worker verisiyle devam */ }
+    }
+
     cache = { key: cacheKey, fetchedAt: Date.now(), stations };
     return stations;
   } catch (workerHata) {
