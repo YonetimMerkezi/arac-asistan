@@ -1,0 +1,39 @@
+name: Akaryakit Teshis (gecici)
+on:
+  push:
+    branches: [teshis-akaryakit]
+jobs:
+  teshis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: doviz.com ilce sayfasi
+        run: |
+          UA='Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36'
+          curl -sS -m 30 -A "$UA" -o doviz.html -w "doviz HTTP %{http_code} bytes %{size_download}\n" https://www.doviz.com/akaryakit-fiyatlari/istanbul-avrupa/arnavutkoy || true
+          echo "--- tbody sayisi: $(grep -o '<tbody' doviz.html | wc -l)  tr sayisi: $(grep -o '<tr' doviz.html | wc -l)"
+          echo "--- 'Petrol Ofisi' gectigi yerler:"
+          grep -n -o '.\{200\}Petrol Ofisi.\{300\}' doviz.html | head -3 || true
+          echo "--- ml-8 sayisi: $(grep -o 'class="ml-8"' doviz.html | wc -l)  text-bold p-12: $(grep -o 'text-bold p-12 text-center' doviz.html | wc -l)  td.time: $(grep -o 'class="time p-12 text-center"' doviz.html | wc -l)"
+          echo "--- ilk <table> baslangici:"
+          grep -n -o '<table.\{0,1500\}' doviz.html | head -1 || true
+      - name: Opet
+        run: |
+          UA='Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36'
+          for u in "https://api.opet.com.tr/api/fuelprices/prices?ProvinceCode=34" "https://api.opet.com.tr/api/fuelprices/provinces" "https://api.opet.com.tr/api/fuelprices/prices/34"; do
+            echo "=== $u"
+            curl -sS -m 30 -A "$UA" -H 'Accept: application/json' -o op.json -w "HTTP %{http_code} bytes %{size_download}\n" "$u" || true
+            head -c 1500 op.json; echo
+          done
+      - name: Shell sayfasi
+        run: |
+          UA='Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36'
+          curl -sS -m 30 -A "$UA" -o shell.html -w "shell HTTP %{http_code} bytes %{size_download}\n" "https://www.shell.com.tr/suruculer/shell-yakitlari/akaryakit-pompa-satis-fiyatlari.html" || true
+          grep -o -i '[^"'"'"' ]*\(api\|json\|fuelprice\|pompa\)[^"'"'"' ]*' shell.html | sort -u | head -40 || true
+      - name: Petrol Ofisi sayfasi
+        run: |
+          UA='Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36'
+          curl -sS -m 30 -A "$UA" -o po.html -w "po HTTP %{http_code} bytes %{size_download}\n" "https://www.petrolofisi.com.tr/akaryakit-fiyatlari" || true
+          echo "tr: $(grep -o '<tr' po.html | wc -l)  tbody: $(grep -o '<tbody' po.html | wc -l)"
+          grep -n -o '.\{300\}Kurşunsuz.\{500\}' po.html | head -2 || true
+          grep -n -o 'class="[^"]*price[^"]*"' po.html | sort | uniq -c | head -10 || true
