@@ -277,7 +277,7 @@ class BluetoothClassicPlugin : Plugin() {
                     .invoke(device, 1) as BluetoothSocket
             },
         )
-        var firstError: Exception? = null
+        val errors = mutableListOf<String>()
         for ((name, create) in strategies) {
             if (isCancelled()) throw IOException("Baglanma iptal edildi")
             var candidate: BluetoothSocket? = null
@@ -292,10 +292,10 @@ class BluetoothClassicPlugin : Plugin() {
                 connectingSocket = null
                 try { candidate?.close() } catch (ignored: IOException) {}
                 Log.w(TAG, "Soket stratejisi basarisiz: $name", e)
-                if (firstError == null) firstError = e
+                errors.add("$name: ${e.message}")
             }
         }
-        throw firstError ?: IOException("Baglanti kurulamadi")
+        throw IOException(errors.joinToString(" | ").ifEmpty { "Baglanti kurulamadi" })
     }
 
     /**

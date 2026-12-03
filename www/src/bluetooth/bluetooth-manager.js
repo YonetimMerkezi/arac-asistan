@@ -198,6 +198,8 @@ async function doConnect(address, name) {
   const retrying = state.status === 'reconnecting';
   setState({ status: retrying ? 'reconnecting' : 'connecting', deviceAddress: address, deviceName: name ?? state.deviceName });
 
+  logInfo('bluetooth-manager', `Bağlanma deneniyor: ${name ?? ''} ${address}${retrying ? ' (yeniden bağlanma)' : ''}`);
+  const startedAt = Date.now();
   let timeoutHandle;
   try {
     await Promise.race([
@@ -215,10 +217,10 @@ async function doConnect(address, name) {
     reconnectAttempt = 0;
     lastDataAt = Date.now();
     setState({ status: 'connected', deviceAddress: address, deviceName: name ?? state.deviceName, quality: 'good' });
-    logInfo('bluetooth-manager', `Bağlandı: ${address}`);
+    logInfo('bluetooth-manager', `Bağlandı: ${address} (${Date.now() - startedAt} ms)`);
     return true;
   } catch (error) {
-    logError('bluetooth-manager', `Bağlantı başarısız: ${address}`, error);
+    logError('bluetooth-manager', `Bağlantı başarısız: ${address} (${Date.now() - startedAt} ms)`, error);
     // Zaman aşımında native soketi de bırak (yarım kalmış deneme açık kalmasın).
     await BluetoothClassic.disconnect().catch(() => {});
     setState({ status: retrying ? 'reconnecting' : 'disconnected', quality: 'none' });
