@@ -51,6 +51,9 @@ class BluetoothClassicPlugin : Plugin() {
     companion object {
         private const val TAG = "BluetoothClassicPlugin"
 
+        /** Tek soket stratejisi icin azami connect() suresi (ms): 3 strateji x 12 sn < JS zaman asimi. */
+        private const val STRATEGY_TIMEOUT_MS = 12000L
+
         /** Standart Seri Port Profili (SPP) UUID'si - tum ELM327 klonlarinda ortaktir. */
         private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     }
@@ -221,20 +224,9 @@ class BluetoothClassicPlugin : Plugin() {
                         Log.w(TAG, "BLUETOOTH_SCAN izni yok, kesif kontrolu atlaniyor", permissionError)
                     }
 
-                    var lastError: Exception? = null
-                    var newSocket: BluetoothSocket? = null
-                    for (attempt in 1..3) {
-                        try {
-                            newSocket = openSocketWithFallback(device) { cancelGen != requestGen }
-                            break
-                        } catch (e: Exception) {
-                            lastError = e
-                            Log.w(TAG, "Baglanti denemesi $attempt/3 basarisiz", e)
-                            if (cancelGen != requestGen) throw IOException("Baglanma iptal edildi")
-                            if (attempt < 3) Thread.sleep(800)
-                        }
-                    }
-                    val connected = newSocket ?: throw (lastError ?: IOException("Baglanti kurulamadi"))
+                    // JS katmani zaten artan beklemeyle yeniden dener; burada tek tur (3 strateji) yeterli.
+                    val newSocket = openSocketWithFallback(device) { cancelGen != requestGen }
+                    val connected = newSocket
                     if (cancelGen != requestGen) {
                         try { connected.close() } catch (ignored: IOException) {}
                         throw IOException("Baglanma iptal edildi")
@@ -267,6 +259,8 @@ class BluetoothClassicPlugin : Plugin() {
      * klonu guvenli RFCOMM'u reddeder, (3) yansima ile "kanal 1". Basarisiz soket her durumda kapatilir;
      * ilk hata (en bilgilendirici olan) sonunda firlatilir. Baglanma iptal edilmisse siradakine gecilmez.
      */
+    private val watchdogHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
     private fun openSocketWithFallback(device: BluetoothDevice, isCancelled: () -> Boolean): BluetoothSocket {
         val strategies: List<Pair<String, () -> BluetoothSocket>> = listOf(
             "SPP" to { device.createRfcommSocketToServiceRecord(SPP_UUID) },
@@ -284,7 +278,16 @@ class BluetoothClassicPlugin : Plugin() {
             try {
                 candidate = create()
                 connectingSocket = candidate
-                candidate.connect()
+                // Ulasilamayan adaptorde connect() ~12-30 sn bloke kalabilir; JS zaman asimindan (50 sn)
+                // once hatayi gorebilmek icin her stratejiye sert sure siniri koy.
+                val guarded = candidate
+                val watchdog = Runnable { try { guarded.close() } catch (ignored: IOException) {} }
+                watchdogHandler.postDelayed(watchdog, STRATEGY_TIMEOUT_MS)
+                try {
+                    candidate.connect()
+                } finally {
+                    watchdogHandler.removeCallbacks(watchdog)
+                }
                 connectingSocket = null
                 Log.i(TAG, "Soket baglandi: $name")
                 return candidate
