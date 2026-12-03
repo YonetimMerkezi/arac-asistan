@@ -279,6 +279,15 @@ function injectCss() {
 #ndv-root:not(.ndv-fullscreen) #ndv-search-box,.ndv-btn{height:38px}
 #ndv-turn-card{top:78px}
 }
+/* Yatay sürüş: dönüş kartı küçük, yarı saydam ve hız rozetlerinin YANINDA; harita görünür kalır. */
+@media(orientation:landscape) and (max-height:520px){
+#ndv-root #ndv-top-info{left:max(10px,env(safe-area-inset-left))}
+#ndv-root #ndv-turn-card{left:calc(max(10px,env(safe-area-inset-left)) + 140px);right:auto;top:max(10px,env(safe-area-inset-top));width:min(300px,38vw);padding:6px 10px;gap:9px;border-radius:13px;background:#0e1118b8;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+#ndv-root #ndv-turn-arrow{width:36px;height:36px;flex-basis:36px;font-size:23px;border-radius:10px}
+#ndv-root .ndv-turn-text strong{font-size:17px}
+#ndv-root .ndv-turn-text span{font-size:11px}
+#ndv-root .ndv-turn-text small{display:none}
+}
 @media(max-width:380px){#ndv-turn-card{left:6px}.ndv-turn-text strong{font-size:18px}.ndv-turn-text span{font-size:11px}#ndv-speed-card{width:56px;height:56px}}
 .maplibregl-ctrl-attrib{font-size:9px!important}
 `;
@@ -425,7 +434,7 @@ function moveCamera(pos, force = false) {
     bearing: S.heading,
     zoom: targetZoom(speed, distToTurn),
     pitch: S.navActive || speed > 8 ? 55 : 0,
-    padding: { top: Math.round(height * 0.42), bottom: 0, left: 0, right: 0 },
+    padding: { top: Math.round(height * (window.matchMedia('(orientation: landscape)').matches ? 0.28 : 0.42)), bottom: 0, left: 0, right: 0 },
     duration: force ? 400 : 1000,
     easing: (t) => t,
     essential: true,
