@@ -172,6 +172,10 @@ function processQueue() {
   sendRaw(`${next.command}\r`).catch((error) => {
     if (queue[0] !== next) return; // bu arada zaman aşımı/sıfırlama işledi
     logError('elm327', `Komut gönderilemedi: ${next.command}`, error);
+    // Native hat yok ama JS "bağlı" sanıyor: durumu düzelt ve hattı hemen yeniden kur.
+    if (/Aktif baglanti yok/i.test(String(error?.message ?? error))) {
+      void forceReconnect('native hat kopuk (Aktif baglanti yok)');
+    }
     queue.shift();
     clearTimeout(next.timeoutHandle);
     processing = false;

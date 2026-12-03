@@ -89,6 +89,18 @@ class BluetoothClassicPlugin : Plugin() {
     @Volatile
     private var connectionId = 0L
 
+    /** Yarim kalmis (henuz baglanmamis) soket: iptal edilince bloke connect() hemen kopsun. */
+    @Volatile
+    private var connectingSocket: BluetoothSocket? = null
+
+    /** Her disconnect()'te artar; ondan once istenmis bekleyen connect girisimleri iptal sayilir. */
+    @Volatile
+    private var cancelGen = 0L
+
+    /** Su an bagli olan cihazin adresi (ayni cihaza tekrar connect gelirse saglam baglanti bozulmasin). */
+    @Volatile
+    private var connectedAddress: String? = null
+
     /** Ayni anda tek baglanma girisimi: ust uste gelen connect() cagrilari birbirini bozmasin. */
     private val connectLock = Any()
 
@@ -177,9 +189,22 @@ class BluetoothClassicPlugin : Plugin() {
     }
 
     private fun doConnect(call: PluginCall, address: String) {
+        val requestGen = cancelGen
         executor.execute {
             synchronized(connectLock) {
                 try {
+                    if (cancelGen != requestGen) throw IOException("Baglanma iptal edildi")
+                    // Ayni cihaza zaten saglam bagliysak dokunma: yeniden baglanma, calisan hatti kapatip
+                    // arada "Aktif baglanti yok" hatasina yol aciyordu.
+                    val existing = socket
+                    if (existing != null && existing.isConnected && connectedAddress == address &&
+                        outputStream != null && readLoopActive) {
+                        val ok = JSObject()
+                        ok.put("connected", true)
+                        ok.put("address", address)
+                        call.resolve(ok)
+                        return@synchronized
+                    }
                     // Onceki (yarim kalmis ya da eski) baglantiyi temiz kapat.
                     readLoopActive = false
                     closeQuietly()
@@ -205,13 +230,19 @@ class BluetoothClassicPlugin : Plugin() {
                         } catch (e: Exception) {
                             lastError = e
                             Log.w(TAG, "Baglanti denemesi $attempt/3 basarisiz", e)
+                            if (cancelGen != requestGen) throw IOException("Baglanma iptal edildi")
                             if (attempt < 3) Thread.sleep(800)
                         }
                     }
                     val connected = newSocket ?: throw (lastError ?: IOException("Baglanti kurulamadi"))
+                    if (cancelGen != requestGen) {
+                        try { connected.close() } catch (ignored: IOException) {}
+                        throw IOException("Baglanma iptal edildi")
+                    }
 
                     val id = ++connectionId
                     socket = connected
+                    connectedAddress = address
                     inputStream = connected.inputStream
                     outputStream = connected.outputStream
                     startReadLoop(id, connected, connected.inputStream)
@@ -239,7 +270,9 @@ class BluetoothClassicPlugin : Plugin() {
         var uuidSocket: BluetoothSocket? = null
         try {
             uuidSocket = device.createRfcommSocketToServiceRecord(SPP_UUID)
+            connectingSocket = uuidSocket
             uuidSocket.connect()
+            connectingSocket = null
             return uuidSocket
         } catch (uuidError: IOException) {
             try { uuidSocket?.close() } catch (ignored: IOException) {}
@@ -249,7 +282,9 @@ class BluetoothClassicPlugin : Plugin() {
                 fallbackSocket = device.javaClass
                     .getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
                     .invoke(device, 1) as BluetoothSocket
+                connectingSocket = fallbackSocket
                 fallbackSocket.connect()
+                connectingSocket = null
                 return fallbackSocket
             } catch (fallbackError: Exception) {
                 try { fallbackSocket?.close() } catch (ignored: IOException) {}
@@ -308,6 +343,8 @@ class BluetoothClassicPlugin : Plugin() {
     /** Baglantiyi kullanici istegiyle kapatir ve kaynaklari serbest birakir. */
     @PluginMethod
     fun disconnect(call: PluginCall) {
+        cancelGen++ // bekleyen/yarim kalmis connect girisimlerini iptal et
+        try { connectingSocket?.close() } catch (ignored: IOException) {}
         connectionId++ // bekleyen eski okuma/yazma hata bildirimlerini gecersiz kil
         readLoopActive = false
         closeQuietly()
@@ -381,6 +418,7 @@ class BluetoothClassicPlugin : Plugin() {
         inputStream = null
         outputStream = null
         socket = null
+        connectedAddress = null
     }
 
     override fun handleOnDestroy() {
