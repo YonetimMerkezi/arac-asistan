@@ -225,7 +225,7 @@ class BluetoothClassicPlugin : Plugin() {
                     var newSocket: BluetoothSocket? = null
                     for (attempt in 1..3) {
                         try {
-                            newSocket = openSocketWithFallback(device)
+                            newSocket = openSocketWithFallback(device) { cancelGen != requestGen }
                             break
                         } catch (e: Exception) {
                             lastError = e
@@ -263,35 +263,39 @@ class BluetoothClassicPlugin : Plugin() {
     }
 
     /**
-     * Once standart UUID tabanli SPP soketini dener; basarisiz olursa yansima ile
-     * "kanal 1" soketine duser. Basarisiz soket her durumda kapatilir (sizinti yok).
+     * Soket stratejilerini sirayla dener: (1) standart SPP, (2) guvensiz (insecure) SPP - bircok ELM327
+     * klonu guvenli RFCOMM'u reddeder, (3) yansima ile "kanal 1". Basarisiz soket her durumda kapatilir;
+     * ilk hata (en bilgilendirici olan) sonunda firlatilir. Baglanma iptal edilmisse siradakine gecilmez.
      */
-    private fun openSocketWithFallback(device: BluetoothDevice): BluetoothSocket {
-        var uuidSocket: BluetoothSocket? = null
-        try {
-            uuidSocket = device.createRfcommSocketToServiceRecord(SPP_UUID)
-            connectingSocket = uuidSocket
-            uuidSocket.connect()
-            connectingSocket = null
-            return uuidSocket
-        } catch (uuidError: IOException) {
-            try { uuidSocket?.close() } catch (ignored: IOException) {}
-            Log.w(TAG, "Standart SPP soketi basarisiz, kanal 1 yedegi deneniyor", uuidError)
-            var fallbackSocket: BluetoothSocket? = null
-            try {
-                fallbackSocket = device.javaClass
+    private fun openSocketWithFallback(device: BluetoothDevice, isCancelled: () -> Boolean): BluetoothSocket {
+        val strategies: List<Pair<String, () -> BluetoothSocket>> = listOf(
+            "SPP" to { device.createRfcommSocketToServiceRecord(SPP_UUID) },
+            "SPP-insecure" to { device.createInsecureRfcommSocketToServiceRecord(SPP_UUID) },
+            "kanal-1" to {
+                device.javaClass
                     .getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
                     .invoke(device, 1) as BluetoothSocket
-                connectingSocket = fallbackSocket
-                fallbackSocket.connect()
+            },
+        )
+        var firstError: Exception? = null
+        for ((name, create) in strategies) {
+            if (isCancelled()) throw IOException("Baglanma iptal edildi")
+            var candidate: BluetoothSocket? = null
+            try {
+                candidate = create()
+                connectingSocket = candidate
+                candidate.connect()
                 connectingSocket = null
-                return fallbackSocket
-            } catch (fallbackError: Exception) {
-                try { fallbackSocket?.close() } catch (ignored: IOException) {}
-                Log.e(TAG, "Kanal 1 yedegi de basarisiz oldu", fallbackError)
-                throw uuidError
+                Log.i(TAG, "Soket baglandi: $name")
+                return candidate
+            } catch (e: Exception) {
+                connectingSocket = null
+                try { candidate?.close() } catch (ignored: IOException) {}
+                Log.w(TAG, "Soket stratejisi basarisiz: $name", e)
+                if (firstError == null) firstError = e
             }
         }
+        throw firstError ?: IOException("Baglanti kurulamadi")
     }
 
     /**
