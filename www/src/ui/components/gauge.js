@@ -596,6 +596,12 @@ export class SdaGauge extends HTMLElement {
       :host([size="sm"]) .wrap { max-width:155px; }
       :host([size="md"]) .wrap { max-width:230px; }
       :host([size="lg"]) .wrap { max-width:330px; }
+      @media (orientation:landscape) {
+        :host([size="sm"]) .wrap { max-width:112px; }
+        :host([size="md"]) .wrap { max-width:150px; }
+        :host([size="lg"]) .wrap { max-width:200px; }
+        .label { margin-top:4px; }
+      }
       svg { display:block; width:100%; height:auto; overflow:visible; }
 
       .readout { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; pointer-events:none; }

@@ -45,30 +45,74 @@
   grid-area: nav;
 }
 
-/* Yatay (landscape): nav sol yan sütuna kayar, thumb ile ulaşımı korumak
-   ve dikey alanı israf etmemek için. */
+/* Yatay (landscape): nav sol dar sütuna kayar, üst çubuk incelir, içerik çok sütunlu ve kompakt olur. */
 @media (orientation: landscape) {
   #app-root {
     grid-template-areas:
       "header header"
       "nav main";
-    grid-template-columns: 84px 1fr;
+    grid-template-columns: 62px 1fr;
     grid-template-rows: auto 1fr;
   }
 
   #app-root > .sda-bottom-nav {
     flex-direction: column;
     justify-content: flex-start;
-    gap: var(--sda-space-2);
-    padding: var(--sda-space-3) 0;
+    gap: 2px;
+    padding: 4px 3px;
     border-top: none;
     border-right: 1px solid var(--sda-hairline);
     overflow-y: auto;
   }
 
-  /* Dashboard/form ızgaraları yatayda daha fazla sütun kullanabilir. */
+  .sda-topbar {
+    padding-top: 2px;
+    padding-bottom: 2px;
+    min-height: 0;
+    font-size: 0.75rem;
+  }
+
+  .sda-view {
+    padding: 8px 10px;
+    padding-bottom: 12px;
+  }
+
   .sda-grid {
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 8px;
+  }
+
+  /* Büyük/birincil gösterge 2 sütun kaplar (tüm satırı değil). */
+  .sda-grid > .sda-gauge-card {
+    grid-column: auto !important;
+    padding: 8px;
+  }
+  .sda-grid > .sda-gauge-card--lg {
+    grid-column: span 2 !important;
+  }
+
+  /* Saat/hava kartı tek ince satır. */
+  .sda-clock-card {
+    padding: 6px 12px !important;
+    margin-bottom: 6px !important;
+  }
+  .sda-clock-card [data-clock-time] { font-size: 1.15rem !important; }
+  .sda-clock-card [data-weather] p:first-child { font-size: 1.05rem !important; }
+  .sda-clock-card .sda-card__label { margin: 0 !important; font-size: 0.65rem; }
+
+  /* Ayarlar/Yakıt/Arıza: kartlar iki sütuna akar (yatay alan boşa gitmez). */
+  [data-view='settings']:not([hidden]),
+  [data-view='fuel']:not([hidden]),
+  [data-view='diagnostics']:not([hidden]) {
+    display: block;
+    column-count: 2;
+    column-gap: 10px;
+  }
+  [data-view='settings'] > *,
+  [data-view='fuel'] > *,
+  [data-view='diagnostics'] > * {
+    break-inside: avoid;
+    margin-bottom: 8px;
   }
 }
 

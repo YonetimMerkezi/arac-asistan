@@ -225,10 +225,10 @@ function bindConnectionStatusToast() {
     toast.setAttribute('data-connection-toast', '');
     toast.setAttribute('role', 'status');
     const isConnected = state.status === 'connected';
-    toast.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9998;' + `background:${isConnected ? 'var(--sda-success, #34D399)' : 'var(--sda-accent, #FF8A3D)'};` + 'color:#14171C;padding:8px 12px;font-size:.8rem;text-align:center;font-weight:600;';
+    toast.style.cssText = 'position:fixed;top:calc(env(safe-area-inset-top, 0px) + 6px);left:50%;transform:translateX(-50%);max-width:80vw;z-index:9998;pointer-events:none;border-radius:999px;' + `background:${isConnected ? 'var(--sda-success, #34D399)' : 'var(--sda-accent, #FF8A3D)'};` + 'color:#14171C;padding:4px 14px;font-size:.72rem;text-align:center;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 4px 14px rgba(0,0,0,.35);';
     toast.textContent = isConnected ? `Bağlandı: ${state.deviceName ?? state.deviceAddress}` : state.status === 'reconnecting' ? 'Araç bağlantısı yeniden kuruluyor...' : `${state.deviceName ?? state.deviceAddress ?? 'Araç'} cihazına bağlanılıyor...`;
     document.body.appendChild(toast);
-    if (isConnected) setTimeout(() => toast.remove(), 4000);
+    setTimeout(() => toast.remove(), isConnected ? 3000 : 5000);
   });
 }
 

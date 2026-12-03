@@ -34,7 +34,7 @@ let mountedContainer = null;
 export function mountClockWeatherCard(container) {
   mountedContainer = container;
   container.innerHTML = `
-    <div class="sda-card sda-card--elevated" style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px;">
+    <div class="sda-card sda-card--elevated sda-clock-card" style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px;">
       <div>
         <p data-clock-time style="font-family:var(--sda-font-display); font-size:1.8rem; margin:0; color:var(--sda-text-primary);"></p>
         <p data-clock-date class="sda-card__label" style="margin:2px 0 0 0;"></p>
