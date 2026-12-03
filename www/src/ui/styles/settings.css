@@ -1,0 +1,206 @@
+/* Ayarlar sayfası: gruplu satırlar, anahtarlar, segmentli seçiciler. */
+
+[data-view='settings'] [hidden] { display: none !important; }
+
+[data-view='settings'] { --sda-on-accent: #14110A; }
+
+.sda-set-chips {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 4px 0 8px;
+  margin: 0 0 4px;
+  background: var(--sda-bg-base);
+  scrollbar-width: none;
+}
+.sda-set-chips::-webkit-scrollbar { display: none; }
+.sda-set-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--sda-hairline);
+  background: var(--sda-bg-surface);
+  color: var(--sda-text-muted);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font: 600 0.76rem var(--sda-font-body);
+}
+.sda-set-chip:active { transform: scale(0.96); }
+
+.sda-set-sec { margin: 0 0 16px; scroll-margin-top: 46px; }
+.sda-set-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 2px 7px;
+  font: 700 0.72rem var(--sda-font-body);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--sda-text-muted);
+}
+.sda-set-title .sda-icon { color: var(--sda-accent); }
+.sda-set-sub { margin: 10px 2px 6px; font: 600 0.7rem var(--sda-font-body); letter-spacing: 0.08em; text-transform: uppercase; color: var(--sda-text-faint); }
+
+.sda-set-group {
+  background: var(--sda-bg-surface);
+  border: 1px solid var(--sda-hairline);
+  border-radius: var(--sda-radius-md);
+  overflow: hidden;
+}
+.sda-set-group + .sda-set-group,
+.sda-set-group + .sda-card,
+.sda-card + .sda-set-group { margin-top: 8px; }
+
+.sda-set-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  min-height: 52px;
+  box-sizing: border-box;
+}
+.sda-set-row + .sda-set-row,
+.sda-set-row + details,
+details + .sda-set-row { border-top: 1px solid var(--sda-hairline); }
+.sda-set-row--stack { flex-direction: column; align-items: stretch; gap: 9px; }
+.sda-set-row--switch { cursor: pointer; }
+.sda-set-row--btn {
+  width: 100%;
+  background: none;
+  border: none;
+  color: inherit;
+  text-align: left;
+  font-family: inherit;
+}
+.sda-set-row--btn:active { background: var(--sda-bg-elevated); }
+.sda-set-row__text { flex: 1; min-width: 0; }
+.sda-set-row__title { margin: 0; font-size: 0.92rem; font-weight: 600; color: var(--sda-text-primary); }
+.sda-set-row__desc { margin: 2px 0 0; font-size: 0.76rem; line-height: 1.4; color: var(--sda-text-muted); }
+.sda-set-row__value { flex: none; font: 600 0.88rem var(--sda-font-display); color: var(--sda-text-primary); }
+.sda-set-row__icon { flex: none; color: var(--sda-accent); display: inline-flex; }
+.sda-set-note { margin: 0; padding: 0 14px 10px; font-size: 0.76rem; color: var(--sda-text-muted); min-height: 0; }
+.sda-set-note:empty { display: none; }
+
+/* Anahtar */
+.sda-switch {
+  flex: none;
+  position: relative;
+  width: 44px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 13px;
+  background: var(--sda-text-faint);
+  transition: background var(--sda-motion-fast) var(--sda-motion-ease);
+}
+.sda-switch__knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+  transition: transform var(--sda-motion-fast) var(--sda-motion-ease);
+}
+.sda-switch[aria-checked='true'] { background: var(--sda-accent); }
+.sda-switch[aria-checked='true'] .sda-switch__knob { transform: translateX(18px); }
+
+/* Segmentli seçici */
+.sda-seg {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  background: var(--sda-bg-base);
+  border: 1px solid var(--sda-hairline);
+  border-radius: 12px;
+}
+.sda-seg__btn {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: none;
+  color: var(--sda-text-muted);
+  font: 600 0.8rem var(--sda-font-body);
+  padding: 8px 6px;
+  border-radius: 9px;
+  text-align: center;
+  transition: background var(--sda-motion-fast) var(--sda-motion-ease);
+}
+.sda-seg__btn[aria-current='page'] { background: var(--sda-accent); color: var(--sda-on-accent); }
+.sda-seg--inline { flex: none; }
+.sda-seg--inline .sda-seg__btn { flex: none; padding: 7px 14px; }
+
+/* Renk paketi kutucukları */
+.sda-pkg-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.sda-pkg {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 10px 4px;
+  border-radius: 12px;
+  border: 1.5px solid var(--sda-hairline);
+  background: var(--sda-bg-base);
+  color: var(--sda-text-muted);
+  font: 600 0.72rem var(--sda-font-body);
+  text-align: center;
+  line-height: 1.2;
+}
+.sda-pkg small { display: block; font-weight: 500; font-size: 0.66rem; color: var(--sda-text-faint); }
+.sda-pkg__sw { width: 28px; height: 28px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.15); }
+.sda-pkg[aria-current='page'] { border-color: var(--sda-accent); background: var(--sda-accent-soft); color: var(--sda-text-primary); }
+
+/* Küçük düğme + durum hapı */
+.sda-btn--sm { padding: 7px 13px; font-size: 0.8rem; flex: none; }
+.sda-btn--block { width: 100%; }
+.sda-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font: 700 0.74rem var(--sda-font-body);
+  background: var(--sda-bg-elevated);
+}
+.sda-pill::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+/* Açılır bölüm (details) */
+.sda-set-details > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 14px;
+  min-height: 52px;
+  box-sizing: border-box;
+  font-size: 0.92rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.sda-set-details > summary::-webkit-details-marker { display: none; }
+.sda-set-details > summary::after {
+  content: 'expand_more';
+  font-family: 'Material Symbols Outlined';
+  margin-left: auto;
+  color: var(--sda-text-muted);
+  transition: transform var(--sda-motion-fast) var(--sda-motion-ease);
+}
+.sda-set-details[open] > summary::after { transform: rotate(180deg); }
+.sda-set-details .sda-set-row { padding-left: 22px; }
+.sda-set-form { display: grid; gap: 8px; padding: 4px 14px 14px; }
+.sda-set-progress { height: 6px; margin: 0 14px 10px; border-radius: 3px; background: var(--sda-bg-elevated); overflow: hidden; }
+
+[data-view='settings'] textarea { font-size: 0.78rem; }
+
+@media (orientation: landscape) and (max-height: 520px) {
+  .sda-set-chips { display: none; }
+  .sda-set-sec { margin-bottom: 8px; break-inside: avoid; }
+  .sda-set-row { padding: 8px 12px; min-height: 44px; }
+}

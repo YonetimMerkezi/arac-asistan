@@ -6,7 +6,7 @@
  * ---------------------------------------------------------------------------
  */
 
-import { iconMarkup } from './icons.js';
+import { setSwitch, switchMarkup, rowMarkup, bindSwitchRows } from './settings-ui.js';
 import {
   isGreetingSpoken,
   setGreetingSpoken,
@@ -30,11 +30,7 @@ function bindSpokenToggle(container) {
   const button = container.querySelector('[data-greeting-spoken-toggle]');
   if (!button) return;
 
-  const updateLabel = (enabled) => {
-    const icon = iconMarkup(enabled ? 'done' : 'bolt', { size: 20 });
-    const text = enabled ? 'Açık (kapatmak için dokun)' : 'Kapalı (açmak için dokun)';
-    button.innerHTML = `${icon}<span>${text}</span>`;
-  };
+  const updateLabel = (enabled) => setSwitch(button, enabled);
 
   updateLabel(isGreetingSpoken());
 
@@ -54,21 +50,19 @@ function bindFieldCheckboxes(container) {
 
   const selected = new Set(getGreetingFields());
 
-  listEl.innerHTML = GREETING_FIELD_OPTIONS.map(({ field, label }) => `
-    <label style="display:flex; align-items:center; gap:8px; padding:6px 0; cursor:pointer;">
-      <input type="checkbox" data-greeting-field="${field}" ${selected.has(field) ? 'checked' : ''}>
-      <span style="font-size:0.9rem;">${label}</span>
-    </label>
-  `).join('');
+  listEl.innerHTML = GREETING_FIELD_OPTIONS.map(({ field, label }) =>
+    rowMarkup({ title: label, isSwitch: true, control: switchMarkup(`data-greeting-field="${field}"`) })).join('');
+  listEl.querySelectorAll('[data-greeting-field]').forEach((toggle) => {
+    setSwitch(toggle, selected.has(toggle.getAttribute('data-greeting-field')));
+  });
+  bindSwitchRows(listEl);
 
-  listEl.querySelectorAll('[data-greeting-field]').forEach((checkbox) => {
-    checkbox.addEventListener('change', async () => {
-      const field = checkbox.getAttribute('data-greeting-field');
-      if (checkbox.checked) {
-        selected.add(field);
-      } else {
-        selected.delete(field);
-      }
+  listEl.querySelectorAll('[data-greeting-field]').forEach((toggle) => {
+    toggle.addEventListener('click', async () => {
+      const field = toggle.getAttribute('data-greeting-field');
+      if (selected.has(field)) selected.delete(field);
+      else selected.add(field);
+      setSwitch(toggle, selected.has(field));
       await setGreetingFields([...selected]);
     });
   });

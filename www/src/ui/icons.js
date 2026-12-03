@@ -74,6 +74,18 @@ const ICON_MAP = {
   home: 'home',
   work: 'work',
 
+  // Ayarlar
+  cloud: 'cloud',
+  chevron: 'chevron_right',
+  units: 'straighten',
+  sound: 'graphic_eq',
+  system: 'tune',
+  update: 'system_update',
+  backup: 'backup',
+  corridor: 'timeline',
+  person: 'person',
+  display: 'brightness_6',
+
   // Ses
   'volume-on': 'volume_up',
   'volume-off': 'volume_off',

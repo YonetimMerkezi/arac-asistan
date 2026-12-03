@@ -13,18 +13,18 @@ import { logError } from '../core/logger.js';
 /** @returns {string} Ayarlar HTML'ine eklenecek bölüm. */
 export function updatePanelMarkup() {
   return `
-    <h3 style="margin:4px 0;">Uygulama Güncellemesi</h3>
-    <div class="sda-card" style="margin-bottom:16px;">
-      <p class="sda-card__label" style="margin:0 0 8px;">Yüklü sürüm: ${APP_BUILD > 0 ? `#${APP_BUILD}` : 'yerel derleme'}</p>
-      <div style="display:flex; gap:8px; margin-bottom:8px;">
-        <button type="button" data-update-check class="sda-nav-btn" style="background:var(--sda-accent-soft); flex:1;">Güncellemeyi Denetle</button>
-        <button type="button" data-update-install class="sda-btn sda-btn--primary" style="flex:1;" hidden>İndir ve Kur</button>
-      </div>
-      <div data-update-progress hidden style="height:6px; border-radius:3px; background:var(--sda-bg-elevated); overflow:hidden; margin-bottom:8px;">
-        <div data-update-progress-bar style="height:100%; width:0%; background:var(--sda-accent);"></div>
-      </div>
-      <p data-update-status class="sda-card__label" style="min-height:1em; margin:0;"></p>
+    <div class="sda-set-row">
+      <div class="sda-set-row__text"><p class="sda-set-row__title">Yüklü sürüm</p></div>
+      <span class="sda-set-row__value">${APP_BUILD > 0 ? `#${APP_BUILD}` : 'yerel derleme'}</span>
     </div>
+    <div class="sda-set-row" style="border-top:1px solid var(--sda-hairline);">
+      <button type="button" data-update-check class="sda-btn sda-btn--secondary sda-btn--block">Güncellemeyi denetle</button>
+      <button type="button" data-update-install class="sda-btn sda-btn--primary sda-btn--block" hidden>İndir ve kur</button>
+    </div>
+    <div data-update-progress hidden class="sda-set-progress">
+      <div data-update-progress-bar style="height:100%; width:0%; background:var(--sda-accent);"></div>
+    </div>
+    <p data-update-status class="sda-set-note"></p>
   `;
 }
 

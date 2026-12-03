@@ -10,7 +10,7 @@
  * ---------------------------------------------------------------------------
  */
 
-import { iconMarkup } from './icons.js';
+import { setSwitch } from './settings-ui.js';
 import {
   isBackgroundServiceEnabled,
   startBackgroundService,
@@ -29,11 +29,7 @@ export function bindBackgroundServiceToggle(container) {
   const button = container.querySelector('[data-bg-service-toggle]');
   if (!button) return;
 
-  const updateLabel = (enabled) => {
-    const icon = iconMarkup(enabled ? 'done' : 'bolt', { size: 20 });
-    const text = enabled ? 'Açık (kapatmak için dokun)' : 'Kapalı (açmak için dokun)';
-    button.innerHTML = `${icon}<span>${text}</span>`;
-  };
+  const updateLabel = (enabled) => setSwitch(button, enabled);
 
   void isBackgroundServiceEnabled().then(updateLabel);
 
@@ -56,11 +52,7 @@ export function bindKeepAwakeToggle(container) {
   const button = container.querySelector('[data-keep-awake-toggle]');
   if (!button) return;
 
-  const updateLabel = (enabled) => {
-    const icon = iconMarkup(enabled ? 'done' : 'bolt', { size: 20 });
-    const text = enabled ? 'Açık (kapatmak için dokun)' : 'Kapalı (açmak için dokun)';
-    button.innerHTML = `${icon}<span>${text}</span>`;
-  };
+  const updateLabel = (enabled) => setSwitch(button, enabled);
 
   updateLabel(isKeepAwakeEnabled());
 
@@ -98,11 +90,7 @@ export function bindBootNotificationToggle(container) {
   const button = container.querySelector('[data-boot-notification-toggle]');
   if (!button) return;
 
-  const updateLabel = (enabled) => {
-    const icon = iconMarkup(enabled ? 'done' : 'bolt', { size: 20 });
-    const text = enabled ? 'Açık (kapatmak için dokun)' : 'Kapalı (açmak için dokun)';
-    button.innerHTML = `${icon}<span>${text}</span>`;
-  };
+  const updateLabel = (enabled) => setSwitch(button, enabled);
 
   void isBootNotificationEnabled().then(updateLabel);
 
@@ -126,8 +114,8 @@ export function bindVehicleMarkerShapeSelector(container) {
   const updateActive = (shape) => {
     buttons.forEach((button) => {
       const isActive = button.getAttribute('data-marker-shape') === shape;
-      button.style.background = isActive ? 'var(--sda-accent)' : 'var(--sda-bg-elevated)';
-      button.style.color = isActive ? 'white' : '';
+      if (isActive) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
     });
   };
 

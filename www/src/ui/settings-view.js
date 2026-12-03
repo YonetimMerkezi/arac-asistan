@@ -31,6 +31,7 @@ import { refreshCorridors } from '../maps/average-speed-corridor.js';
 import { getEcuStatus, onEcuStatusChange } from '../obd/ecu-connection-store.js';
 import { openDiagnosticsLogModal } from './diagnostics-log-view.js';
 import { logWarn } from '../core/logger.js';
+import { sectionMarkup, groupMarkup, rowMarkup, switchMarkup, segMarkup, setSwitch, bindSwitchRows } from './settings-ui.js';
 
 /**
  * Ayarlar görünümünü başlatır.
@@ -56,139 +57,123 @@ function render(container) {
   const units = getUnits();
   const muted = isMuted();
 
+  const pkgTiles = THEME_PACKAGES.map((pkg) => {
+    const [main, sub] = String(pkg.label).split(' (');
+    return `
+      <button type="button" data-package="${pkg.id}" class="sda-pkg">
+        <span class="sda-pkg__sw" style="background:linear-gradient(135deg, hsl(${pkg.accentHue} 90% 60%) 50%, hsl(${pkg.accentHue2 ?? pkg.accentHue} 70% 55%) 50%);"></span>
+        <span>${main}${sub ? `<small>${sub.replace(')', '')}</small>` : ''}</span>
+      </button>`;
+  }).join('');
+
+  const chips = [
+    ['set-car', 'Araç', 'bluetooth'],
+    ['set-look', 'Görünüm', 'palette'],
+    ['set-voice', 'Asistan', 'sound'],
+    ['set-app', 'Uygulama', 'system'],
+    ['set-data', 'Veri', 'backup'],
+  ].map(([id, label, icon]) => `<button type="button" class="sda-set-chip" data-jump="${id}">${iconMarkup(icon, { size: 15 })}${label}</button>`).join('');
+
   container.innerHTML = `
-    <h3 style="margin:4px 0;">Görünüm</h3>
-    <div class="sda-card" style="margin-bottom:16px;">
-      <p class="sda-card__label">Tema</p>
-      <div style="display:flex; gap:8px; margin-top:8px;">
-        <button type="button" data-theme="system" class="sda-nav-btn">Sistem</button>
-        <button type="button" data-theme="dark" class="sda-nav-btn">Koyu</button>
-        <button type="button" data-theme="light" class="sda-nav-btn">Açık</button>
-        <button type="button" data-theme="auto" class="sda-nav-btn">Otomatik (Gündüz/Gece)</button>
+    <nav class="sda-set-chips" aria-label="Ayar bölümleri">${chips}</nav>
+
+    ${sectionMarkup('set-car', 'Araç Bağlantısı', 'bluetooth', `
+      <div data-device-section></div>
+      ${groupMarkup(`
+        <button type="button" data-open-log class="sda-set-row sda-set-row--btn">
+          <span class="sda-set-row__icon">${iconMarkup('info', { size: 20 })}</span>
+          <span class="sda-set-row__text">
+            <span class="sda-set-row__title" style="display:block;">Bağlantı günlüğü</span>
+            <span class="sda-set-row__desc" style="display:block;">Bağlantı sorunlarında ayrıntıları görün</span>
+          </span>
+          <span class="sda-set-row__icon" style="color:var(--sda-text-muted);">${iconMarkup('chevron', { size: 20 })}</span>
+        </button>`)}
+    `)}
+
+    ${sectionMarkup('set-look', 'Görünüm ve Birimler', 'palette', groupMarkup(`
+      ${rowMarkup({
+        title: 'Tema', stack: true,
+        desc: 'Otomatik: gündüz açık, gece koyu',
+        control: segMarkup('data-theme', [['system', 'Sistem'], ['dark', 'Koyu'], ['light', 'Açık'], ['auto', 'Otomatik']]),
+      })}
+      ${rowMarkup({ title: 'Renk paketi', stack: true, control: `<div class="sda-pkg-grid">${pkgTiles}</div>` })}
+      ${rowMarkup({
+        title: 'Mesafe ve hız',
+        control: `<div class="sda-seg sda-seg--inline">
+          <button type="button" data-distance="km" class="sda-seg__btn">km</button>
+          <button type="button" data-distance="mi" class="sda-seg__btn">mil</button></div>`,
+      })}
+      ${rowMarkup({
+        title: 'Sıcaklık',
+        control: `<div class="sda-seg sda-seg--inline">
+          <button type="button" data-temp="c" class="sda-seg__btn">°C</button>
+          <button type="button" data-temp="f" class="sda-seg__btn">°F</button></div>`,
+      })}
+    `))}
+
+    ${sectionMarkup('set-voice', 'Sesli Asistan', 'sound', groupMarkup(`
+      ${rowMarkup({ title: 'Sesli asistan', desc: 'Uyarılar ve yönlendirmeler sesli okunur', isSwitch: true, control: switchMarkup('data-sound-toggle') })}
+      ${rowMarkup({
+        title: 'İsminiz', stack: true,
+        desc: 'Karşılamada ve komutlarda bu isimle hitap edilir',
+        control: '<input type="text" data-owner-name-input class="sda-select" placeholder="İsminiz">',
+      })}
+      ${rowMarkup({ title: 'Karşılama mesajı sesli okunsun', isSwitch: true, control: switchMarkup('data-greeting-spoken-toggle') })}
+      <details class="sda-set-details">
+        <summary>Karşılamada neler söylensin?</summary>
+        <div data-greeting-fields-list></div>
+      </details>
+    `))}
+
+    ${sectionMarkup('set-app', 'Uygulama', 'system', groupMarkup(`
+      ${rowMarkup({ title: 'Otomatik bağlantı', desc: 'Ekran kilitliyken veya arka plandayken de araç bağlantısı ve sesli uyarılar korunmaya çalışılır (pili daha çok tüketir)', isSwitch: true, control: switchMarkup('data-bg-service-toggle') })}
+      ${rowMarkup({ title: 'Telefon açılışında bildirim', desc: '"Araca bağlanmak için dokunun" bildirimi gösterilir. Android kısıtlaması nedeniyle tamamen kendiliğinden açılamaz', isSwitch: true, control: switchMarkup('data-boot-notification-toggle') })}
+      ${rowMarkup({ title: 'Ekran açık kalsın', desc: 'Uygulama açıkken ekran kararmaz (pili daha çok tüketir)', isSwitch: true, control: switchMarkup('data-keep-awake-toggle') })}
+      ${rowMarkup({
+        title: 'Haritadaki araç işaretçisi', stack: true,
+        control: segMarkup('data-marker-shape', [['arrow', 'Ok'], ['car', 'Araba'], ['dot', 'Nokta']]),
+      })}
+    `) + `<p class="sda-set-sub">Güncelleme</p>` + groupMarkup(updatePanelMarkup()))}
+
+    ${sectionMarkup('set-data', 'Veri ve Yedekleme', 'backup', `
+      ${groupMarkup(`
+        ${rowMarkup({
+          title: 'Dosyaya yedekle',
+          desc: 'Yolculuk, yakıt, bakım, koridor ve ayarlar tek dosyada',
+          control: '<button type="button" data-backup-export class="sda-btn sda-btn--secondary sda-btn--sm">Yedekle</button>',
+        })}
+        ${rowMarkup({
+          title: 'Yedekten geri yükle',
+          desc: 'Mevcut verilerin üzerine yazar',
+          control: '<button type="button" data-backup-import class="sda-btn sda-btn--secondary sda-btn--sm">Geri yükle</button>',
+        })}
+        <input type="file" data-backup-file-input accept="application/json,.json" hidden>
+        <p data-backup-status class="sda-set-note"></p>
+      `)}
+      <p class="sda-set-sub">Bulut</p>
+      <div data-firebase-slot></div>
+      <p class="sda-set-sub">Ortalama hız koridorları</p>
+      <div class="sda-set-group">
+        <details class="sda-set-details">
+          <summary>Yeni koridor ekle</summary>
+          <form data-corridor-form class="sda-set-form">
+            <input name="name" type="text" placeholder="Koridor adı" required class="sda-select">
+            <input name="limitKmh" type="number" step="1" placeholder="Hız sınırı (km/h)" required class="sda-select">
+            <button type="button" data-set-entry class="sda-btn sda-btn--secondary sda-btn--block">Giriş noktası: mevcut konumu kullan</button>
+            <button type="button" data-set-exit class="sda-btn sda-btn--secondary sda-btn--block">Çıkış noktası: mevcut konumu kullan</button>
+            <button type="submit" class="sda-btn sda-btn--primary sda-btn--block">Koridoru kaydet</button>
+          </form>
+        </details>
+        <div data-corridor-list></div>
       </div>
-    </div>
-
-    <div class="sda-card" style="margin-bottom:16px;">
-      <p class="sda-card__label">Renk Paketi</p>
-      <div style="display:flex; gap:8px; margin-top:8px; flex-wrap:wrap;">
-        ${THEME_PACKAGES.map((pkg) => `
-          <button type="button" data-package="${pkg.id}" class="sda-nav-btn" style="display:flex; align-items:center; gap:6px;">
-            <span class="sda-color-swatch" style="background:hsl(${pkg.accentHue} 90% 60%); width:14px; height:14px;"></span>
-            ${pkg.label}
-          </button>
-        `).join('')}
-      </div>
-    </div>
-
-    <h3 style="margin:4px 0;">Birimler</h3>
-    <div class="sda-card" style="margin-bottom:16px;">
-      <p class="sda-card__label">Mesafe / Hız</p>
-      <div style="display:flex; gap:8px; margin-top:8px; margin-bottom:12px;">
-        <button type="button" data-distance="km" class="sda-nav-btn">Kilometre</button>
-        <button type="button" data-distance="mi" class="sda-nav-btn">Mil</button>
-      </div>
-      <p class="sda-card__label">Sıcaklık</p>
-      <div style="display:flex; gap:8px; margin-top:8px;">
-        <button type="button" data-temp="c" class="sda-nav-btn">Celsius</button>
-        <button type="button" data-temp="f" class="sda-nav-btn">Fahrenheit</button>
-      </div>
-    </div>
-
-    <h3 style="margin:4px 0;">Ses</h3>
-    <div class="sda-card" style="margin-bottom:16px;">
-      <button type="button" data-sound-toggle class="sda-nav-btn" style="width:100%; flex-direction:row; gap:8px;"></button>
-    </div>
-
-    <h3 style="margin:4px 0;">Araç Bağlantısı</h3>
-    <div data-device-section style="margin-bottom:16px;"></div>
-    <button type="button" data-open-log class="sda-btn sda-btn--ghost" style="margin-bottom:16px;">
-      ${iconMarkup('info', { size: 18 })} Bağlantı Günlüğü
-    </button>
-
-    <h3 style="margin:4px 0;">Arka Planda Çalışma</h3>
-    <div class="sda-card" style="margin-bottom:16px;">
-      <p class="sda-card__label">Otomatik Bağlantı</p>
-      <p style="font-size:0.85rem; color:var(--sda-text-muted); margin:4px 0 12px;">
-        Açıksa, ekran kilitliyken veya uygulama arka plandayken de araç
-        bağlantısı ve sesli uyarılar korunmaya çalışılır (pil tüketimini artırır).
-      </p>
-      <button type="button" data-bg-service-toggle class="sda-nav-btn" style="width:100%; flex-direction:row; gap:8px;"></button>
-    </div>
-
-    <div class="sda-card" style="margin-bottom:16px;">
-      <p class="sda-card__label">Telefon Açılışında Bildirim</p>
-      <p style="font-size:0.85rem; color:var(--sda-text-muted); margin:4px 0 12px;">
-        Açıksa, telefon her açıldığında "Araca bağlanmak için dokunun"
-        bildirimi gösterilir - uygulamayı aramanıza gerek kalmaz, tek
-        dokunuşla açılır. (Android kısıtlamaları nedeniyle tamamen
-        dokunmadan, kendiliğinden açılamıyor.)
-      </p>
-      <button type="button" data-boot-notification-toggle class="sda-nav-btn" style="width:100%; flex-direction:row; gap:8px;"></button>
-    </div>
-
-    <div class="sda-card" style="margin-bottom:16px;">
-      <p class="sda-card__label">Haritadaki Araç İşaretçisi</p>
-      <div style="display:flex; gap:8px; margin-top:8px;">
-        <button type="button" data-marker-shape="arrow" class="sda-nav-btn" style="flex:1;">Ok</button>
-        <button type="button" data-marker-shape="car" class="sda-nav-btn" style="flex:1;">Araba</button>
-        <button type="button" data-marker-shape="dot" class="sda-nav-btn" style="flex:1;">Nokta</button>
-      </div>
-    </div>
-
-    <h3 style="margin:4px 0;">Ekran</h3>
-    <div class="sda-card" style="margin-bottom:16px;">
-      <p class="sda-card__label">Ekran Açık Kalsın</p>
-      <p style="font-size:0.85rem; color:var(--sda-text-muted); margin:4px 0 12px;">
-        Açıksa, uygulama açıkken telefon ekranı kendiliğinden kararıp
-        kilitlenmez (pil tüketimini artırır).
-      </p>
-      <button type="button" data-keep-awake-toggle class="sda-nav-btn" style="width:100%; flex-direction:row; gap:8px;"></button>
-    </div>
-
-    <h3 style="margin:4px 0;">Sesli Asistan</h3>
-    <div class="sda-card" style="margin-bottom:16px;">
-      <p class="sda-card__label">İsminiz</p>
-      <p style="font-size:0.85rem; color:var(--sda-text-muted); margin:4px 0 8px;">
-        Sesli karşılamada ve komutlarda bu isimle hitap edilir - arabayı
-        birden fazla kişi kullanıyorsa değiştirebilirsiniz.
-      </p>
-      <input type="text" data-owner-name-input class="sda-select" style="width:100%;" placeholder="İsminiz">
-    </div>
-
-    <div class="sda-card" style="margin-bottom:16px;">
-      <p class="sda-card__label">Karşılama Mesajı Sesli Okunsun</p>
-      <button type="button" data-greeting-spoken-toggle class="sda-nav-btn" style="width:100%; flex-direction:row; gap:8px; margin-top:8px;"></button>
-      <p class="sda-card__label" style="margin:12px 0 4px;">Neler söylensin?</p>
-      <div data-greeting-fields-list></div>
-    </div>
-
-    ${updatePanelMarkup()}
-
-    <h3 style="margin:4px 0;">Veri Yedekleme</h3>
-    <div class="sda-card" style="margin-bottom:16px;">
-      <p style="font-size:0.85rem; color:var(--sda-text-muted); margin:0 0 12px;">
-        Tüm yolculuklar, yakıt kayıtları, bakım geçmişi, koridorlar ve
-        ayarlarınızı tek bir dosyaya kaydedin - telefon değiştirirken veya
-        yedek almak istediğinizde kullanın.
-      </p>
-      <div style="display:flex; gap:8px; margin-bottom:8px;">
-        <button type="button" data-backup-export class="sda-nav-btn" style="background:var(--sda-accent-soft); flex:1;">Yedekle</button>
-        <button type="button" data-backup-import class="sda-nav-btn" style="background:var(--sda-bg-elevated); flex:1;">Geri Yükle</button>
-      </div>
-      <input type="file" data-backup-file-input accept="application/json,.json" hidden>
-      <p data-backup-status class="sda-card__label" style="min-height:1em;"></p>
-    </div>
-
-    <h3 style="margin:4px 0;">Ortalama Hız Koridorları</h3>
-    <form data-corridor-form class="sda-card" style="display:grid; gap:8px; margin-bottom:12px;">
-      <input name="name" type="text" placeholder="Koridor adı" required style="padding:8px;">
-      <input name="limitKmh" type="number" step="1" placeholder="Hız sınırı (km/h)" required style="padding:8px;">
-      <button type="button" data-set-entry class="sda-nav-btn">Giriş noktası: mevcut konumu kullan</button>
-      <button type="button" data-set-exit class="sda-nav-btn">Çıkış noktası: mevcut konumu kullan</button>
-      <button type="submit" class="sda-nav-btn" style="background:var(--sda-accent-soft);">Koridoru Kaydet</button>
-    </form>
-    <div data-corridor-list></div>
+    `)}
   `;
+
+  container.querySelectorAll('[data-jump]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      container.querySelector(`#${chip.getAttribute('data-jump')}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  });
 
   bindThemeButtons(container, theme.mode);
   bindThemePackageButtons(container, theme.packageId);
@@ -206,6 +191,7 @@ function render(container) {
   bindGreetingPanel(container);
   bindCorridorForm(container);
   void renderCorridorList(container);
+  bindSwitchRows(container);
 }
 
 /**
@@ -274,17 +260,13 @@ function bindSoundToggle(container, muted) {
   const button = container.querySelector('[data-sound-toggle]');
   if (!button) return;
 
-  const updateLabel = (isMutedNow) => {
-    const icon = iconMarkup(isMutedNow ? 'volume-off' : 'volume-on', { size: 20 });
-    const text = isMutedNow ? 'Sesli asistan kapalı (açmak için dokun)' : 'Sesli asistan açık (kapatmak için dokun)';
-    button.innerHTML = `${icon}<span>${text}</span>`;
-  };
-  updateLabel(muted);
+  // Anahtar "açık" = sesli asistan açık = sessize alınmamış.
+  setSwitch(button, !muted);
 
   button.addEventListener('click', async () => {
-    const next = !isMuted();
-    await setMuted(next);
-    updateLabel(next);
+    const nextMuted = !isMuted();
+    await setMuted(nextMuted);
+    setSwitch(button, !nextMuted);
   });
 }
 
@@ -300,21 +282,26 @@ function renderDeviceSection(container) {
   if (state.status === 'connected') {
     const ecu = getEcuStatus();
     section.innerHTML = `
-      <div class="sda-card">
-        <p class="sda-card__label">Bağlı cihaz</p>
-        <p class="sda-card__value" style="font-size:1rem;">${state.deviceName ?? state.deviceAddress}</p>
-
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:12px;">
-          <span class="sda-card__label">ELM Bağlantısı</span>
-          <span style="color:var(--sda-success); font-weight:600;">Bağlandı</span>
+      <div class="sda-set-group">
+        <div class="sda-set-row">
+          <span class="sda-set-row__icon">${iconMarkup('bluetooth', { size: 22 })}</span>
+          <div class="sda-set-row__text">
+            <p class="sda-set-row__title">${state.deviceName ?? state.deviceAddress}</p>
+            <p class="sda-set-row__desc">Bağlı OBD adaptörü</p>
+          </div>
         </div>
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:4px;">
-          <span class="sda-card__label">ECU Bağlantısı</span>
-          <span style="color:${ecuStatusColor(ecu.status)}; font-weight:600;">${ecuStatusLabel(ecu.status)}</span>
+        <div class="sda-set-row">
+          <div class="sda-set-row__text"><p class="sda-set-row__title">ELM bağlantısı</p></div>
+          <span class="sda-pill" style="color:var(--sda-success);">Bağlandı</span>
         </div>
-        ${ecu.hint ? `<p class="sda-card__label" style="margin-top:6px; color:var(--sda-warning);">${ecu.hint}</p>` : ''}
-
-        <button type="button" data-disconnect class="sda-nav-btn" style="margin-top:12px; background:var(--sda-danger-soft);">Bağlantıyı Kes</button>
+        <div class="sda-set-row">
+          <div class="sda-set-row__text"><p class="sda-set-row__title">ECU bağlantısı</p></div>
+          <span class="sda-pill" style="color:${ecuStatusColor(ecu.status)};">${ecuStatusLabel(ecu.status)}</span>
+        </div>
+        ${ecu.hint ? `<p class="sda-set-note" style="color:var(--sda-warning); padding-top:10px; border-top:1px solid var(--sda-hairline);">${ecu.hint}</p>` : ''}
+        <div class="sda-set-row" style="border-top:1px solid var(--sda-hairline);">
+          <button type="button" data-disconnect class="sda-btn sda-btn--danger sda-btn--block">Bağlantıyı kes</button>
+        </div>
       </div>
     `;
     section.querySelector('[data-disconnect]')?.addEventListener('click', () => disconnectBluetooth());
@@ -330,10 +317,18 @@ function renderDeviceSection(container) {
   // adaptörünü kendisi bulup doğrudan bağlanır.
   if (!section.querySelector('[data-connect-elm]')) {
     section.innerHTML = `
-      <button type="button" data-connect-elm class="sda-btn sda-btn--primary" style="width:100%;">
-        ${iconMarkup('bluetooth', { size: 20 })} Bağlan
-      </button>
-      <p data-connect-status class="sda-card__label" style="margin-top:8px;"></p>
+      <div class="sda-set-group">
+        <div class="sda-set-row">
+          <span class="sda-set-row__icon">${iconMarkup('bluetooth', { size: 22 })}</span>
+          <div class="sda-set-row__text">
+            <p class="sda-set-row__title">Adaptör bağlı değil</p>
+            <p data-connect-status class="sda-set-row__desc">Eşleştirilmiş ELM327/OBD2 adaptörü otomatik bulunur</p>
+          </div>
+        </div>
+        <div class="sda-set-row" style="border-top:1px solid var(--sda-hairline);">
+          <button type="button" data-connect-elm class="sda-btn sda-btn--primary sda-btn--block">${iconMarkup('bluetooth', { size: 20 })} Bağlan</button>
+        </div>
+      </div>
     `;
     bindConnectElmButton(section);
   }
@@ -465,17 +460,17 @@ async function renderCorridorList(container) {
 
   const corridors = await listCorridors();
   if (corridors.length === 0) {
-    listEl.innerHTML = '<p class="sda-card__label">Henüz koridor tanımlanmadı.</p>';
+    listEl.innerHTML = '<p class="sda-set-note" style="padding-top:10px; border-top:1px solid var(--sda-hairline);">Henüz koridor tanımlanmadı.</p>';
     return;
   }
 
   listEl.innerHTML = corridors.map((c) => `
-    <div class="sda-card" style="margin-bottom:8px; display:flex; justify-content:space-between; align-items:center;">
-      <div>
-        <p class="sda-card__label">${c.name}</p>
-        <p class="sda-card__value" style="font-size:0.95rem;">Sınır: ${c.limit_kmh} km/h</p>
+    <div class="sda-set-row" style="border-top:1px solid var(--sda-hairline);">
+      <div class="sda-set-row__text">
+        <p class="sda-set-row__title">${c.name}</p>
+        <p class="sda-set-row__desc">Sınır: ${c.limit_kmh} km/h</p>
       </div>
-      <button type="button" data-delete-corridor="${c.id}" style="background:none;border:none;color:var(--sda-danger);">Sil</button>
+      <button type="button" data-delete-corridor="${c.id}" class="sda-btn sda-btn--danger sda-btn--sm">Sil</button>
     </div>
   `).join('');
 
