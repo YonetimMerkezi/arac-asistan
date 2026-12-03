@@ -1,5 +1,6 @@
 package com.sedat.smartdriveai
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,6 +9,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
@@ -39,9 +43,19 @@ class SmartDriveForegroundService : Service() {
         const val CHANNEL_ID = "smart_drive_ai_background"
         const val NOTIFICATION_ID = 1001
         const val ACTION_UPDATE_STATUS = "com.sedat.smartdriveai.UPDATE_STATUS"
+        const val ACTION_QUIT = "com.sedat.smartdriveai.QUIT"
         const val EXTRA_STATUS_TEXT = "status_text"
         const val VEHICLE_CHANNEL_ID = "smart_drive_ai_vehicle"
         const val VEHICLE_NOTIFICATION_ID = 1002
+
+        /** Bildirimdeki "Kapat" düğmesinin PendingIntent'i: uygulamayı tamamen kapatır. */
+        fun quitPendingIntent(context: Context): PendingIntent {
+            val intent = Intent(context, SmartDriveForegroundService::class.java).apply { action = ACTION_QUIT }
+            return PendingIntent.getService(
+                context, 1003, intent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+        }
 
         fun showVehicleConnectedNotification(context: Context, deviceName: String) {
             val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -64,6 +78,7 @@ class SmartDriveForegroundService : Service() {
                 .setSmallIcon(R.drawable.ic_stat_notify)
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent)
+                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Kapat", quitPendingIntent(context))
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .build()
             manager.notify(VEHICLE_NOTIFICATION_ID, notification)
@@ -78,6 +93,11 @@ class SmartDriveForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_QUIT) {
+            quitApp()
+            return START_NOT_STICKY
+        }
+
         val statusText = intent?.getStringExtra(EXTRA_STATUS_TEXT)
             ?: "Araç bağlantısı bekleniyor..."
 
@@ -93,6 +113,26 @@ class SmartDriveForegroundService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    /**
+     * Bildirimdeki "Kapat" düğmesi: bildirimleri kaldırır, servisi durdurur,
+     * uygulamayı son uygulamalardan kaldırır ve süreci sonlandırır. Süreç
+     * kapanınca Bluetooth soketi ve GPS izleme de OS tarafından bırakılır.
+     */
+    private fun quitApp() {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager?.cancel(NOTIFICATION_ID)
+        manager?.cancel(VEHICLE_NOTIFICATION_ID)
+        releaseWakeLock()
+        stopForeground(true)
+        stopSelf()
+        try {
+            getSystemService(ActivityManager::class.java)?.appTasks?.forEach { it.finishAndRemoveTask() }
+        } catch (_: Exception) {
+            // Görev listesi okunamazsa yalnızca süreç sonlandırılır.
+        }
+        Handler(Looper.getMainLooper()).postDelayed({ Process.killProcess(Process.myPid()) }, 500)
+    }
 
     override fun onDestroy() {
         releaseWakeLock()
@@ -149,6 +189,7 @@ class SmartDriveForegroundService : Service() {
             .setSmallIcon(R.drawable.ic_stat_notify)
             .setOngoing(true)
             .setContentIntent(pendingIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Kapat", quitPendingIntent(this))
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
     }
