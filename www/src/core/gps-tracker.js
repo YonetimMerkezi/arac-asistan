@@ -89,7 +89,10 @@ export async function ensureGpsTracking() {
     }
 
     watchId = await Geolocation.watchPosition(
-      { enableHighAccuracy: true, timeout: 10000 },
+      // Capacitor Android'de `timeout` watch için GÜNCELLEME ARALIĞI, `minimumUpdateInterval` ise en sık
+      // aralıktır; varsayılanları (10 sn / 5 sn) konumu 5-10 sn'de bir verir: 125 km/s'te araç 170+ m
+      // geride görünüyordu. Navigasyon için saniyede bir (gerekirse daha sık) konum istenir.
+      { enableHighAccuracy: true, timeout: 1000, minimumUpdateInterval: 500 },
       (position, error) => {
         if (error) {
           logWarn('gps-tracker', 'GPS okuma hatası', error);
