@@ -5,4 +5,9 @@
 .sda-bottom-nav .sda-nav-btn>span:not(.sda-icon){display:block!important;max-width:100%!important;overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important;font-size:9px!important;line-height:11px!important;font-weight:600}
 .sda-bottom-nav .sda-nav-btn[aria-current="page"]{color:var(--sda-accent)!important;background:var(--sda-accent-soft)!important}
 @media(max-width:380px){.sda-bottom-nav .sda-nav-btn>span:not(.sda-icon){font-size:8px!important}}
-@media (orientation: landscape){.sda-bottom-nav{flex-direction:column!important;padding:3px 2px!important;border-top:0!important;gap:1px!important}.sda-bottom-nav .sda-nav-btn{flex:0 0 auto!important;padding:4px 0 3px!important;border-radius:10px!important}.sda-bottom-nav .sda-nav-btn .sda-icon{width:19px!important;height:19px!important;line-height:19px!important;font-size:19px!important;flex-basis:19px!important}.sda-bottom-nav .sda-nav-btn>span:not(.sda-icon){font-size:7.5px!important;line-height:9px!important}}
+@media (orientation: landscape){
+  .sda-bottom-nav{flex-direction:column!important;justify-content:space-between!important;padding:6px 5px!important;border-top:0!important;gap:2px!important;background:var(--sda-bg-surface)!important}
+  .sda-bottom-nav .sda-nav-btn{flex:1 1 0!important;min-height:44px!important;max-height:58px!important;padding:3px 0!important;border-radius:14px!important}
+  .sda-bottom-nav .sda-nav-btn .sda-icon{width:22px!important;height:22px!important;line-height:22px!important;font-size:22px!important;flex-basis:22px!important}
+  .sda-bottom-nav .sda-nav-btn>span:not(.sda-icon){font-size:11px!important;line-height:13px!important;letter-spacing:0!important}
+}

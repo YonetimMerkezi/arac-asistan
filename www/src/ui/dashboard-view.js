@@ -186,9 +186,13 @@ function render() {
   if (!viewContainer) return;
   unmountClockWeatherCard(); // her yeniden çizimden önce eski zamanlayıcı/aboneliği temizle - sızıntı önleme.
 
+  // Yatayda gösterge sayfaları ekranı doldurur (kaydırma yok); Düzenle modunda normal akış.
+  viewContainer.classList.toggle('sda-dash--paged', !editMode);
+
   viewContainer.innerHTML = `
+    <div class="sda-dash-head">
     <div data-clock-weather></div>
-    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px;">
+    <div class="sda-dash-row" style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px;">
       <div class="sda-conn-chip" data-conn-chip data-tone="off">
         <span class="sda-conn-chip__dot"></span>
         <span data-conn-text>Araç bağlı değil</span>
@@ -197,6 +201,7 @@ function render() {
       <button type="button" data-toggle-edit class="sda-btn sda-btn--ghost">
         ${editMode ? iconMarkup('done', { size: 18 }) + '<span>Bitti</span>' : iconMarkup('edit', { size: 18 }) + '<span>Düzenle</span>'}
       </button>
+    </div>
     </div>
     <div data-content></div>
   `;
@@ -255,12 +260,31 @@ function renderNormalMode(content) {
     return;
   }
 
-  const grid = document.createElement('div');
-  grid.className = 'sda-grid';
+  // Göstergeler SAYFALARA bölünür: yatayda her sayfa 3 sütun x 2 satırlık bir
+  // ızgara (büyük gösterge 2 satır kaplar) ve sayfalar yatay kaydırılır;
+  // dikeyde sayfa kutuları "display: contents" olduğundan tek ızgara gibi akar.
+  const PAGE_SLOTS = 6;
+  const pagesEl = document.createElement('div');
+  pagesEl.className = 'sda-grid sda-dash-pages';
+
+  let pageEl = null;
+  let used = 0;
 
   config.widgets.forEach((instance, index) => {
     const def = getWidgetDefinition(instance.pid);
     if (!def) return; // Kayıt dışı kalmış bir PID varsa sessizce atla.
+
+    const isPrimary = index === 0 && !instance.gaugeSize;
+    const size = instance.gaugeSize || (isPrimary ? 'lg' : 'md');
+    const cost = size === 'lg' ? 2 : 1;
+
+    if (!pageEl || used + cost > PAGE_SLOTS) {
+      pageEl = document.createElement('div');
+      pageEl.className = 'sda-dash-page';
+      pagesEl.appendChild(pageEl);
+      used = 0;
+    }
+    used += cost;
 
     const card = document.createElement('div');
     card.className = `sda-card sda-card--elevated sda-gauge-card--${instance.gaugeSize || 'md'}`;
@@ -268,11 +292,12 @@ function renderNormalMode(content) {
     // DÜZELTME: <sda-gauge> kendi içinde inline-flex olduğu için, kartın
     // kendisi ortalamadıkça geniş (grid) kartlarda sola yapışık duruyordu -
     // "göstergeler ortalı değil" şikayetinin sebebi buydu.
-    card.style.cssText = 'display:flex; flex-direction:column; align-items:center; text-align:center; overflow:hidden;';
+    card.style.cssText = 'display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; overflow:hidden;';
     card.classList.add('sda-gauge-card');
-    const isPrimary = index === 0 && !instance.gaugeSize;
-    if (instance.gaugeSize === 'lg') card.style.gridColumn = '1 / -1';
-    else if (isPrimary) card.style.gridColumn = '1 / -1';
+    if (size === 'lg') {
+      card.classList.add('sda-dash-lg');
+      card.style.gridColumn = '1 / -1';
+    }
 
     const gauge = document.createElement('sda-gauge');
     const minDisplay = convertForDisplay(def, def.min);
@@ -281,7 +306,7 @@ function renderNormalMode(content) {
     gauge.setAttribute('unit', minDisplay.unit);
     gauge.setAttribute('min', String(minDisplay.value));
     gauge.setAttribute('max', String(maxDisplay.value));
-    gauge.setAttribute('size', instance.gaugeSize || (isPrimary ? 'lg' : 'md'));
+    gauge.setAttribute('size', size);
     gauge.setAttribute('variant', instance.gaugeStyle || 'analog-modern');
     gauge.setAttribute('state', 'nodata');
     if (def.dangerAbove !== undefined) {
@@ -295,11 +320,45 @@ function renderNormalMode(content) {
     gauge.setAttribute('color-hue', String(instance.colorHue ?? def.defaultColorHue));
 
     card.appendChild(gauge);
-    grid.appendChild(card);
+    pageEl.appendChild(card);
   });
 
   content.innerHTML = '';
-  content.appendChild(grid);
+  content.appendChild(pagesEl);
+  mountPageDots(content, pagesEl);
+}
+
+/**
+ * Yatay modda sayfa noktalarını kurar ve kaydırmayla senkronlar. Tek sayfa
+ * varsa nokta gösterilmez.
+ * @param {HTMLElement} content
+ * @param {HTMLElement} pagesEl
+ */
+function mountPageDots(content, pagesEl) {
+  const count = pagesEl.children.length;
+  if (count < 2) return;
+
+  const dots = document.createElement('div');
+  dots.className = 'sda-dash-dots';
+  dots.innerHTML = Array.from({ length: count }, (_, i) =>
+    `<button type="button" class="sda-dash-dot" data-dot="${i}" aria-label="Sayfa ${i + 1}"></button>`).join('');
+  content.appendChild(dots);
+
+  const sync = () => {
+    const w = pagesEl.clientWidth || 1;
+    const active = Math.min(count - 1, Math.round(pagesEl.scrollLeft / w));
+    dots.querySelectorAll('.sda-dash-dot').forEach((d, i) => {
+      if (i === active) d.setAttribute('aria-current', 'true');
+      else d.removeAttribute('aria-current');
+    });
+  };
+  pagesEl.addEventListener('scroll', sync, { passive: true });
+  dots.addEventListener('click', (event) => {
+    const dot = event.target.closest('[data-dot]');
+    if (!dot) return;
+    pagesEl.scrollTo({ left: Number(dot.getAttribute('data-dot')) * pagesEl.clientWidth, behavior: 'smooth' });
+  });
+  sync();
 }
 
 /**
@@ -313,7 +372,10 @@ function applySupportedPidVisibility() {
     const pid = card.getAttribute('data-pid-card');
     const def = getWidgetDefinition(pid);
     const requiredPids = def?.requiresPids ?? [pid];
-    card.hidden = !requiredPids.every((p) => lastSupportedPids.includes(p));
+    const supported = requiredPids.every((p) => lastSupportedPids.includes(p));
+    card.hidden = !supported;
+    // Kartın satır içi display:flex değeri hidden özniteliğini ezdiği için gizleme display ile de yapılır.
+    card.style.display = supported ? 'flex' : 'none';
   });
 }
 

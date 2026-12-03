@@ -51,7 +51,7 @@
     grid-template-areas:
       "header header"
       "nav main";
-    grid-template-columns: 62px 1fr;
+    grid-template-columns: 72px 1fr;
     grid-template-rows: auto 1fr;
   }
 
@@ -65,11 +65,9 @@
     overflow-y: auto;
   }
 
+  /* Yatayda üst çubuk yok: yükseklik içeriğe kalır; bağlantı durumu Panel'deki çipte. */
   .sda-topbar {
-    padding-top: 2px;
-    padding-bottom: 2px;
-    min-height: 0;
-    font-size: 0.75rem;
+    display: none;
   }
 
   .sda-view {

@@ -1,0 +1,112 @@
+/* Yatay mod: Panel'de yatay kaydırmalı gösterge sayfaları + diğer sayfalarda iki sütun. */
+
+/* Dikeyde sayfa kutuları ızgaranın parçası gibi davranır (eski görünüm korunur). */
+.sda-dash-page { display: contents; }
+.sda-dash-dots { display: none; }
+
+@media (orientation: landscape) {
+  /* --- Panel: ekranı dolduran sayfalı düzen (Düzenle modunda normal akış) --- */
+  [data-view='dashboard'].sda-dash--paged:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding-bottom: 8px;
+  }
+  [data-view='dashboard'].sda-dash--paged [data-content] {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .sda-dash-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 8px;
+  }
+  .sda-dash-head > [data-clock-weather] { order: 2; flex: none; }
+  .sda-dash-head > .sda-dash-row { order: 1; flex: 1; margin-bottom: 0 !important; min-width: 0; }
+  .sda-dash-head .sda-clock-card {
+    display: flex !important;
+    align-items: center;
+    gap: 14px;
+    background: none !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  .sda-dash-head .sda-clock-card > div { text-align: right; }
+  .sda-dash-head .sda-clock-card [data-clock-time] { font-size: 1.1rem !important; }
+  .sda-dash-head .sda-clock-card .sda-card__label { font-size: 0.68rem; margin: 0 !important; }
+
+  .sda-dash-pages {
+    display: flex !important;
+    flex: 1;
+    min-height: 0;
+    gap: 0 !important;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+    overscroll-behavior-x: contain;
+  }
+  .sda-dash-pages::-webkit-scrollbar { display: none; }
+
+  .sda-dash-page {
+    display: grid;
+    flex: 0 0 100%;
+    box-sizing: border-box;
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
+    grid-auto-flow: column;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding: 0 1px;
+  }
+  .sda-dash-page > .sda-gauge-card {
+    grid-column: auto !important;
+    grid-row: auto;
+    min-height: 0;
+    padding: 6px;
+  }
+  .sda-dash-page > .sda-dash-lg { grid-row: span 2; }
+
+  .sda-dash-dots {
+    display: flex;
+    justify-content: center;
+    gap: 4px;
+    padding-top: 4px;
+  }
+  .sda-dash-dot {
+    width: 28px;
+    height: 18px;
+    padding: 0;
+    border: none;
+    background: none;
+    position: relative;
+  }
+  .sda-dash-dot::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 18px;
+    height: 4px;
+    margin: -2px 0 0 -9px;
+    border-radius: 2px;
+    background: var(--sda-text-faint);
+    transition: background var(--sda-motion-fast) var(--sda-motion-ease);
+  }
+  .sda-dash-dot[aria-current='true']::after { background: var(--sda-accent); }
+
+  /* --- Yolculuk: liste iki sütun --- */
+  [data-trip-list] {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  [data-trip-list] > .sda-card { margin-bottom: 0 !important; }
+}
