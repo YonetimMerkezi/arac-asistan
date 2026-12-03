@@ -39,10 +39,13 @@ import { logWarn } from '../core/logger.js';
 /** @type {number} PID döngüsü tamamlandıktan sonraki bekleme (ms). Çok sık sorgu ELM327'yi tıkar. */
 const POLL_INTERVAL_MS = 15;
 
-/** Her turda okunan hızlı PID'ler (devir, hız, yük, gaz); diğerleri her SLOW_EVERY turda bir okunur. */
+/** Her turda okunan hızlı PID'ler (devir, hız, yük, gaz). Diğerleri (yavaş) her turda SIRAYLA yalnızca biri
+ *  okunur: eskiden 5 turda bir hepsi birden okunuyor, gösterge o turda donup sonra bir anda atlıyordu. */
 const FAST_PIDS = new Set(['0C', '0D', '04', '11']);
-const SLOW_EVERY = 5;
 let passCounter = 0;
+let slowCursor = 0;
+/** Yavaş widget'lardan en az bir kez denenenler (desteklenmeyen PID ilk-okuma önceliğini kilitlemesin). */
+const slowTried = new Set();
 
 /** @type {boolean} Poll döngüsünün aktif olup olmadığı (bağlantı koptuğunda durdurulur). */
 let pollingActive = false;
@@ -263,12 +266,8 @@ function renderNormalMode(content) {
   // Göstergeler SAYFALARA bölünür: yatayda her sayfa 3 sütun x 2 satırlık bir
   // ızgara (büyük gösterge 2 satır kaplar) ve sayfalar yatay kaydırılır;
   // dikeyde sayfa kutuları "display: contents" olduğundan tek ızgara gibi akar.
-  const PAGE_SLOTS = 6;
   const pagesEl = document.createElement('div');
   pagesEl.className = 'sda-grid sda-dash-pages';
-
-  let pageEl = null;
-  let used = 0;
 
   config.widgets.forEach((instance, index) => {
     const def = getWidgetDefinition(instance.pid);
@@ -276,15 +275,6 @@ function renderNormalMode(content) {
 
     const isPrimary = index === 0 && !instance.gaugeSize;
     const size = instance.gaugeSize || (isPrimary ? 'lg' : 'md');
-    const cost = size === 'lg' ? 2 : 1;
-
-    if (!pageEl || used + cost > PAGE_SLOTS) {
-      pageEl = document.createElement('div');
-      pageEl.className = 'sda-dash-page';
-      pagesEl.appendChild(pageEl);
-      used = 0;
-    }
-    used += cost;
 
     const card = document.createElement('div');
     card.className = `sda-card sda-card--elevated sda-gauge-card--${instance.gaugeSize || 'md'}`;
@@ -320,21 +310,63 @@ function renderNormalMode(content) {
     gauge.setAttribute('color-hue', String(instance.colorHue ?? def.defaultColorHue));
 
     card.appendChild(gauge);
-    pageEl.appendChild(card);
+    pagesEl.appendChild(card);
   });
 
   content.innerHTML = '';
   content.appendChild(pagesEl);
+  repaginate();
+}
+
+/** Bir yatay sayfadaki gösterge yuvası sayısı (3 sütun x 2 satır; büyük gösterge 2 yuva kaplar). */
+const PAGE_SLOTS = 6;
+
+/**
+ * Görünür (desteklenen) kartları sayfalara yeniden böler. Araç bazı PID'leri desteklemiyorsa o kartlar
+ * gizlenir; sayfalar boşluk kalmadan yeniden dolsun diye keşiften sonra da çağrılır.
+ */
+function repaginate() {
+  const content = viewContainer?.querySelector('.sda-dash-pages')?.parentElement;
+  const pagesEl = content?.querySelector('.sda-dash-pages');
+  if (!content || !pagesEl) return;
+
+  const cards = [...pagesEl.querySelectorAll('[data-pid-card]')];
+  pagesEl.innerHTML = '';
+  let pageEl = null;
+  let used = 0;
+  for (const card of cards) {
+    if (card.style.display === 'none') {
+      (pageEl ?? pagesEl).appendChild(card); // gizli kart; yuva harcamaz
+      continue;
+    }
+    const cost = card.classList.contains('sda-dash-lg') ? 2 : 1;
+    if (!pageEl || used + cost > PAGE_SLOTS) {
+      pageEl = document.createElement('div');
+      pageEl.className = 'sda-dash-page';
+      pagesEl.appendChild(pageEl);
+      used = 0;
+    }
+    used += cost;
+    pageEl.appendChild(card);
+  }
+  // Başta kalan gizli kartlar (henüz sayfa yokken eklenenler) ilk sayfaya taşınır.
+  pagesEl.querySelectorAll(':scope > [data-pid-card]').forEach((c) => {
+    if (!pageEl) { pageEl = document.createElement('div'); pageEl.className = 'sda-dash-page'; pagesEl.appendChild(pageEl); }
+    pageEl.appendChild(c);
+  });
   mountPageDots(content, pagesEl);
 }
 
 /**
  * Yatay modda sayfa noktalarını kurar ve kaydırmayla senkronlar. Tek sayfa
- * varsa nokta gösterilmez.
+ * varsa nokta gösterilmez. Yeniden çağrılırsa eski noktalar/dinleyici temizlenir.
  * @param {HTMLElement} content
  * @param {HTMLElement} pagesEl
  */
 function mountPageDots(content, pagesEl) {
+  content.querySelectorAll('.sda-dash-dots').forEach((d) => d.remove());
+  if (pagesEl._dotSync) pagesEl.removeEventListener('scroll', pagesEl._dotSync);
+  pagesEl._dotSync = null;
   const count = pagesEl.children.length;
   if (count < 2) return;
 
@@ -352,6 +384,7 @@ function mountPageDots(content, pagesEl) {
       else d.removeAttribute('aria-current');
     });
   };
+  pagesEl._dotSync = sync;
   pagesEl.addEventListener('scroll', sync, { passive: true });
   dots.addEventListener('click', (event) => {
     const dot = event.target.closest('[data-dot]');
@@ -377,6 +410,7 @@ function applySupportedPidVisibility() {
     // Kartın satır içi display:flex değeri hidden özniteliğini ezdiği için gizleme display ile de yapılır.
     card.style.display = supported ? 'flex' : 'none';
   });
+  repaginate();
 }
 
 /**
@@ -403,13 +437,25 @@ async function startPolling() {
     let successes = 0;
     passCounter += 1;
 
+    // Bu turda okunacak tek yavaş widget (sırayla); henüz hiç okunmamış olanlar önceliklidir.
+    const isSupported = (w) => {
+      const d = getWidgetDefinition(w.pid);
+      return !!d && (lastSupportedPids.length === 0 || (d.requiresPids ?? [d.pid]).every((p) => lastSupportedPids.includes(p)));
+    };
+    const slowWidgets = config.widgets.filter((w) => !FAST_PIDS.has(w.pid) && isSupported(w));
+    const neverRead = slowWidgets.find((w) => !slowTried.has(w.pid));
+    const slowPick = neverRead ?? (slowWidgets.length ? slowWidgets[slowCursor++ % slowWidgets.length] : null);
+
+    if (slowPick) slowTried.add(slowPick.pid);
+
     for (const instance of config.widgets) {
       if (!alive() || editMode) break;
       const def = getWidgetDefinition(instance.pid);
       if (!def) continue;
+      // Araçta desteklenmeyen PID'i sorgulamak her turda zaman aşımı/boş yanıtla akışı yavaşlatır.
+      if (lastSupportedPids.length > 0 && !(def.requiresPids ?? [def.pid]).every((p) => lastSupportedPids.includes(p))) continue;
       // Yavaş değişen değerler (sıcaklık, yakıt, voltaj) her turda sorgulanmaz; hızlı değerler anlık kalır.
-      const everRead = lastUpdateAt.has(def.pid);
-      if (everRead && !FAST_PIDS.has(def.pid) && passCounter % SLOW_EVERY !== 0) continue;
+      if (!FAST_PIDS.has(def.pid) && instance !== slowPick) continue;
 
       try {
         if (def.requiresPids) {

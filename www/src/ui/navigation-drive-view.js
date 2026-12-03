@@ -436,18 +436,23 @@ function moveCamera(pos, force = false) {
 
 function updateHeading(pos) {
   const speed = pos.speedKmh || 0;
+  // Yön önceliği: (1) son konumlardan hesaplanan gerçek hareket yönü - dönüşü hemen yakalar;
+  // (2) GPS pusula yönü. Android bazı cihazlarda yön bilinmiyorken 0 döndürür ve harita
+  // dönmez; bu yüzden tam 0 değeri ancak diğer kaynak yoksa kabul edilir.
   let target = null;
-  if (speed > 6 && pos.headingDeg !== null && pos.headingDeg !== undefined && !Number.isNaN(pos.headingDeg)) {
-    target = pos.headingDeg;
-  } else if (S.prevFix) {
+  let fast = false;
+  if (S.prevFix && speed > 3) {
     const moved = haversineM(S.prevFix.latitude, S.prevFix.longitude, pos.latitude, pos.longitude);
-    if (moved > 6 && speed > 3) target = bearingDeg(S.prevFix.latitude, S.prevFix.longitude, pos.latitude, pos.longitude);
+    if (moved > 5) { target = bearingDeg(S.prevFix.latitude, S.prevFix.longitude, pos.latitude, pos.longitude); fast = true; }
+  }
+  if (target === null && speed > 6 && typeof pos.headingDeg === 'number' && !Number.isNaN(pos.headingDeg) && pos.headingDeg !== 0) {
+    target = pos.headingDeg;
   }
   if (target !== null) {
     if (!S.headingKnown) { S.heading = target; S.headingKnown = true; }
-    else S.heading = (S.heading + shortestDelta(S.heading, target) * 0.45 + 360) % 360;
+    else S.heading = (S.heading + shortestDelta(S.heading, target) * (fast ? 0.7 : 0.45) + 360) % 360;
   }
-  if (!S.prevFix || haversineM(S.prevFix.latitude, S.prevFix.longitude, pos.latitude, pos.longitude) > 4) S.prevFix = pos;
+  if (!S.prevFix || haversineM(S.prevFix.latitude, S.prevFix.longitude, pos.latitude, pos.longitude) > 5) S.prevFix = pos;
   S.carMarker?.setRotation(S.heading);
 }
 
