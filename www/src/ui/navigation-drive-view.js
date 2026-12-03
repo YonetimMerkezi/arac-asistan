@@ -39,9 +39,11 @@ const RASTER_STYLE = {
   layers: [{ id: 'osm', type: 'raster', source: 'osm' }],
 };
 const STYLE_TIMEOUT_MS = 9000;
-const OFF_ROUTE_METERS = 70;
-const OFF_ROUTE_HITS = 3;
-const REROUTE_COOLDOWN_MS = 8000;
+const OFF_ROUTE_METERS = 45;
+const OFF_ROUTE_HITS = 2;
+const REROUTE_COOLDOWN_MS = 5000;
+/** Araç rotaya bu kadar (m) yakınsa harita konumu rotaya yapıştırılır (Google tarzı). */
+const SNAP_METERS = 30;
 const ARRIVAL_METERS = 30;
 const SIGN_AHEAD_POINTS = 260;
 
@@ -55,6 +57,16 @@ const S = {
   carEl: null,
   carPos: null,
   animFrame: 0,
+  snap: null,
+  fix: null,
+  viewHeading: 0,
+  engineRaf: 0,
+  engineLast: 0,
+  camLast: 0,
+  camZoom: null,
+  camPitch: null,
+  routeDrawnAt: 0,
+  routeDrawnProgress: -1,
   follow: true,
   navActive: false,
   fullscreen: false,
@@ -320,6 +332,15 @@ function updateRouteLine() {
   if (source) source.setData(lineData(S.coords.slice(Math.max(0, S.progress - 1))));
 }
 
+/** Rota çizgisini en çok ~1,2 sn'de bir ve yalnızca ilerleme değiştiyse yeniler (her konumda tüm rotayı yeniden yüklemek takılma yaratıyordu). */
+function updateRouteLineThrottled() {
+  const now = Date.now();
+  if (S.progress === S.routeDrawnProgress || now - S.routeDrawnAt < 1200) return;
+  S.routeDrawnAt = now;
+  S.routeDrawnProgress = S.progress;
+  updateRouteLine();
+}
+
 function initMap(lat, lon) {
   if (S.map) return;
   const container = el('ndv-map');
@@ -376,7 +397,7 @@ function failOverToRaster(reason) {
 function setFollow(value) {
   S.follow = value;
   el('ndv-follow-btn')?.classList.toggle('active', value);
-  if (value && S.lastPos) moveCamera(S.lastPos, true);
+  if (value) moveCamera();
 }
 
 async function onMapClick(event) {
@@ -395,23 +416,6 @@ async function onMapClick(event) {
 
 /* --------------------------------------------------- araç ve kamera animasyonu */
 
-function animateCar(toLat, toLon) {
-  if (!S.carMarker) return;
-  const from = S.carPos ?? { lat: toLat, lon: toLon };
-  const start = performance.now();
-  const duration = 950;
-  cancelAnimationFrame(S.animFrame);
-  const tick = (now) => {
-    const t = Math.min(1, (now - start) / duration);
-    const lat = from.lat + (toLat - from.lat) * t;
-    const lon = from.lon + (toLon - from.lon) * t;
-    S.carMarker.setLngLat([lon, lat]);
-    S.carPos = { lat, lon };
-    if (t < 1) S.animFrame = requestAnimationFrame(tick);
-  };
-  S.animFrame = requestAnimationFrame(tick);
-}
-
 function targetZoom(speedKmh, distToTurnM) {
   let zoom;
   if (speedKmh < 15) zoom = 17.6;
@@ -423,21 +427,102 @@ function targetZoom(speedKmh, distToTurnM) {
   return zoom;
 }
 
-function moveCamera(pos, force = false) {
+/** Kamerayı hemen konuma çek (takip yeniden açıldı / rota başladı): sonraki karede uygulanır. */
+function moveCamera() {
+  S.camLast = 0;
+  S.camZoom = null;
+  S.camPitch = null;
+}
+
+/** Rota üzerinde başlangıçtan `meters` metre ilerideki nokta ve o noktadaki yön. */
+function pointAlongRoute(meters) {
+  const n = S.coords.length;
+  if (n < 2) return null;
+  const d = Math.max(0, Math.min(S.total, meters));
+  let lo = 0;
+  let hi = n - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (S.cum[mid] <= d) lo = mid; else hi = mid;
+  }
+  const seg = S.cum[hi] - S.cum[lo] || 1;
+  const t = Math.max(0, Math.min(1, (d - S.cum[lo]) / seg));
+  const a = S.coords[lo];
+  const b = S.coords[hi];
+  return { lat: a[0] + (b[0] - a[0]) * t, lon: a[1] + (b[1] - a[1]) * t, bearing: bearingDeg(a[0], a[1], b[0], b[1]) };
+}
+
+/** Yeni GPS/OBD verisi: sürekli çalışan çizim döngüsü bundan sonraki hareketi tahmin eder. */
+function registerFix(pos) {
+  const snapped = S.navActive && S.snap && S.snap.dist <= SNAP_METERS && S.coords.length > 1;
+  S.fix = {
+    lat: snapped ? S.snap.lat : pos.latitude,
+    lon: snapped ? S.snap.lon : pos.longitude,
+    along: snapped ? S.snap.along : 0,
+    snapped,
+    speedMs: (pos.speedKmh || 0) / 3.6,
+    at: Date.now(),
+  };
+  if (!S.engineRaf) S.engineRaf = requestAnimationFrame(engineFrame);
+}
+
+/**
+ * Tek çizim döngüsü: araç, konumlar ARASINDA hız ve yöne göre ileri tahmin edilerek her karede
+ * kayar (rotadaysa rota boyunca); kamera aynı karede jumpTo ile aynı hızda izler. Eskiden her
+ * konumda yeni easeTo başlatılıyordu - 1-5 sn'de bir adım atıp takılıyordu.
+ */
+function engineFrame(now) {
+  S.engineRaf = requestAnimationFrame(engineFrame);
   const map = S.map;
-  if (!map || !S.ready || !S.follow) return;
-  const speed = pos.speedKmh || 0;
-  const distToTurn = S.navActive ? distanceToNextStep(pos) : null;
-  const height = el('ndv-map')?.clientHeight || 600;
-  map.easeTo({
-    center: [pos.longitude, pos.latitude],
-    bearing: S.heading,
-    zoom: targetZoom(speed, distToTurn),
-    pitch: S.navActive || speed > 8 ? 55 : 0,
-    padding: { top: Math.round(height * (window.matchMedia('(orientation: landscape)').matches ? 0.28 : 0.42)), bottom: 0, left: 0, right: 0 },
-    duration: force ? 400 : 1000,
-    easing: (t) => t,
-    essential: true,
+  const f = S.fix;
+  const container = el('ndv-map');
+  if (!map || !f || !S.carPos || !container || container.offsetParent === null) { S.engineLast = now; return; }
+  const dt = Math.min(0.25, Math.max(0.001, (now - (S.engineLast || now)) / 1000));
+  S.engineLast = now;
+
+  // 1) Hedef konum: son konum + hız x geçen süre (en fazla 2,5 sn tahmin).
+  const age = Math.min(2.5, (Date.now() - f.at) / 1000);
+  const adv = f.speedMs * age;
+  let tLat;
+  let tLon;
+  if (f.snapped) {
+    const p = pointAlongRoute(f.along + adv);
+    tLat = p.lat;
+    tLon = p.lon;
+  } else {
+    const rad = (S.heading * Math.PI) / 180;
+    tLat = f.lat + (adv * Math.cos(rad)) / 110540;
+    tLon = f.lon + (adv * Math.sin(rad)) / (111320 * Math.cos((f.lat * Math.PI) / 180));
+  }
+  const gap = haversineM(S.carPos.lat, S.carPos.lon, tLat, tLon);
+  const k = gap > 120 ? 1 : 1 - Math.exp(-dt / 0.16);
+  S.carPos = { lat: S.carPos.lat + (tLat - S.carPos.lat) * k, lon: S.carPos.lon + (tLon - S.carPos.lon) * k };
+
+  // 2) Yön yumuşatma (en kısa yoldan dön).
+  S.viewHeading = (S.viewHeading + shortestDelta(S.viewHeading, S.heading) * (1 - Math.exp(-dt / 0.28)) + 360) % 360;
+
+  S.carMarker?.setLngLat([S.carPos.lon, S.carPos.lat]);
+  S.carMarker?.setRotation(S.viewHeading);
+
+  // 3) Kamera: takip açıksa ~40 fps jumpTo.
+  if (!S.follow || !S.ready || now - S.camLast < 24) return;
+  S.camLast = now;
+  const speed = (S.lastPos?.speedKmh) || 0;
+  const distToTurn = S.navActive && S.lastPos ? distanceToNextStep(S.lastPos) : null;
+  const wantZoom = targetZoom(speed, distToTurn);
+  const wantPitch = S.navActive || speed > 8 ? 55 : 0;
+  if (S.camZoom === null) S.camZoom = map.getZoom();
+  if (S.camPitch === null) S.camPitch = map.getPitch();
+  S.camZoom += (wantZoom - S.camZoom) * (1 - Math.exp(-dt / 0.9));
+  S.camPitch += (wantPitch - S.camPitch) * (1 - Math.exp(-dt / 0.7));
+  const height = container.clientHeight || 600;
+  const topRatio = window.matchMedia('(orientation: landscape)').matches ? 0.28 : 0.42;
+  map.jumpTo({
+    center: [S.carPos.lon, S.carPos.lat],
+    bearing: S.viewHeading,
+    zoom: S.camZoom,
+    pitch: S.camPitch,
+    padding: { top: Math.round(height * topRatio), bottom: 0, left: 0, right: 0 },
   });
 }
 
@@ -445,24 +530,32 @@ function moveCamera(pos, force = false) {
 
 function updateHeading(pos) {
   const speed = pos.speedKmh || 0;
-  // Yön önceliği: (1) son konumlardan hesaplanan gerçek hareket yönü - dönüşü hemen yakalar;
-  // (2) GPS pusula yönü. Android bazı cihazlarda yön bilinmiyorken 0 döndürür ve harita
-  // dönmez; bu yüzden tam 0 değeri ancak diğer kaynak yoksa kabul edilir.
+  // Rotada (yapışık) giderken yön ROTANIN gidiş yönüdür: viraj girişini önceden gösterir, GPS gürültüsünden etkilenmez.
+  if (S.navActive && S.snap && S.snap.dist <= SNAP_METERS && S.coords.length > 1 && speed > 1) {
+    const look = Math.max(12, Math.min(40, speed / 3.6 * 1.2));
+    const here = pointAlongRoute(S.snap.along);
+    const ahead = pointAlongRoute(S.snap.along + look);
+    if (here && ahead && (here.lat !== ahead.lat || here.lon !== ahead.lon)) {
+      S.heading = bearingDeg(here.lat, here.lon, ahead.lat, ahead.lon);
+      S.headingKnown = true;
+      S.prevFix = pos;
+      return;
+    }
+  }
+  // Rota dışında: (1) son konumlardan hesaplanan hareket yönü; (2) GPS pusula yönü (0 değeri güvenilmez).
   let target = null;
-  let fast = false;
   if (S.prevFix && speed > 3) {
     const moved = haversineM(S.prevFix.latitude, S.prevFix.longitude, pos.latitude, pos.longitude);
-    if (moved > 5) { target = bearingDeg(S.prevFix.latitude, S.prevFix.longitude, pos.latitude, pos.longitude); fast = true; }
+    if (moved > 5) target = bearingDeg(S.prevFix.latitude, S.prevFix.longitude, pos.latitude, pos.longitude);
   }
   if (target === null && speed > 6 && typeof pos.headingDeg === 'number' && !Number.isNaN(pos.headingDeg) && pos.headingDeg !== 0) {
     target = pos.headingDeg;
   }
   if (target !== null) {
-    if (!S.headingKnown) { S.heading = target; S.headingKnown = true; }
-    else S.heading = (S.heading + shortestDelta(S.heading, target) * (fast ? 0.7 : 0.45) + 360) % 360;
+    if (!S.headingKnown) { S.heading = target; S.viewHeading = target; S.headingKnown = true; }
+    else S.heading = (S.heading + shortestDelta(S.heading, target) * 0.7 + 360) % 360;
   }
   if (!S.prevFix || haversineM(S.prevFix.latitude, S.prevFix.longitude, pos.latitude, pos.longitude) > 5) S.prevFix = pos;
-  S.carMarker?.setRotation(S.heading);
 }
 
 /* ------------------------------------------------------------------ hız limiti */
@@ -608,26 +701,52 @@ function buildRouteData(route) {
   S.offHits = 0;
 }
 
+/** Noktanın bir doğru parçasına izdüşümü: {dist (m), t (0-1), lat, lon}. */
+function projectOnSegment(lat, lon, a, b) {
+  const kx = 111320 * Math.cos((lat * Math.PI) / 180);
+  const ky = 110540;
+  const ax = (a[1] - lon) * kx;
+  const ay = (a[0] - lat) * ky;
+  const dx = (b[1] - a[1]) * kx;
+  const dy = (b[0] - a[0]) * ky;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2));
+  return { dist: Math.hypot(ax + t * dx, ay + t * dy), t };
+}
+
+/**
+ * Konumu ROTA ÇİZGİSİNE (köşe noktalarına değil, doğru parçalarına) göre yerleştirir. Köşe mesafesiyle
+ * seyrek noktalı düz yolda araç rotada olsa bile "sapmış" görünüp gereksiz yeniden rota ve titreme yaratıyordu.
+ * S.snap: rotadaki izdüşüm noktası ve başlangıçtan mesafesi (along).
+ */
 function updateProgress(pos) {
-  // Rota üzerindeki en yakın noktayı ilerleyen bir pencerede ara (geriye sıçramayı önler).
-  const from = Math.max(0, S.progress - 3);
-  const to = Math.min(S.coords.length - 1, S.progress + 120);
-  let best = Infinity;
-  let bestIndex = S.progress;
-  for (let i = from; i <= to; i++) {
-    const d = haversineM(pos.latitude, pos.longitude, S.coords[i][0], S.coords[i][1]);
-    if (d < best) { best = d; bestIndex = i; }
-  }
-  if (best > OFF_ROUTE_METERS) {
-    // Pencere dışına çıkılmış olabilir (kestirme): tüm rotada kontrol et
-    for (let i = 0; i < S.coords.length; i += 2) {
-      const d = haversineM(pos.latitude, pos.longitude, S.coords[i][0], S.coords[i][1]);
-      if (d < best) { best = d; bestIndex = i; }
+  const n = S.coords.length;
+  if (n < 2) return Infinity;
+  const scan = (from, to) => {
+    let best = { dist: Infinity, i: S.progress, t: 0 };
+    for (let i = from; i <= to; i++) {
+      const r = projectOnSegment(pos.latitude, pos.longitude, S.coords[i], S.coords[i + 1]);
+      if (r.dist < best.dist) best = { dist: r.dist, i, t: r.t };
     }
+    return best;
+  };
+  let best = scan(Math.max(0, S.progress - 3), Math.min(n - 2, S.progress + 150));
+  if (best.dist > OFF_ROUTE_METERS) {
+    const all = scan(0, n - 2); // pencere dışına çıkılmış olabilir (kestirme)
+    if (all.dist < best.dist) best = all;
   }
-  if (best <= OFF_ROUTE_METERS) { S.progress = Math.max(S.progress, bestIndex); S.offHits = 0; }
+  const a = S.coords[best.i];
+  const b = S.coords[best.i + 1];
+  S.snap = {
+    lat: a[0] + (b[0] - a[0]) * best.t,
+    lon: a[1] + (b[1] - a[1]) * best.t,
+    along: S.cum[best.i] + (S.cum[best.i + 1] - S.cum[best.i]) * best.t,
+    dist: best.dist,
+    index: best.i,
+  };
+  if (best.dist <= OFF_ROUTE_METERS) { S.progress = Math.max(S.progress, best.i); S.offHits = 0; }
   else S.offHits += 1;
-  return best;
+  return best.dist;
 }
 
 function distanceToNextStep(pos) {
@@ -713,6 +832,7 @@ async function routeTo(dest) {
     const bounds = new maplibregl.LngLatBounds();
     S.coords.forEach(([lat, lon]) => bounds.extend([lon, lat]));
     S.map.easeTo({ pitch: 0, bearing: 0, duration: 0 });
+    S.camPitch = null;
     S.map.fitBounds(bounds, { padding: { top: 90, bottom: 60, left: 40, right: 40 }, duration: 900, maxZoom: 16 });
     void preloadRouteLimits(S.coords);
   } catch (error) {
@@ -761,7 +881,7 @@ function startNavigation() {
   const depart = S.steps[0] && /yola çıkın/i.test(S.steps[0].instruction) ? 'Navigasyon başladı. ' : '';
   say(`${depart}${first ? `${formatMeters(distanceToNextStep(S.lastPos ?? getLastPosition() ?? { latitude: S.coords[0][0], longitude: S.coords[0][1] })).replace(' m', ' metre')} sonra ${lowerFirst(first.instruction)}.` : 'İyi yolculuklar.'}`);
   keepAwake(true);
-  if (S.lastPos) { updateProgress(S.lastPos); renderGuidance(S.lastPos); moveCamera(S.lastPos, true); }
+  if (S.lastPos) { updateProgress(S.lastPos); renderGuidance(S.lastPos); moveCamera(); }
 }
 
 function finishNavigation(arrived = true) {
@@ -775,6 +895,7 @@ function finishNavigation(arrived = true) {
     say('Hedefinize ulaştınız.');
   }
   S.map?.easeTo({ pitch: 0, duration: 600 });
+  S.camPitch = null;
 }
 
 function cancelRoute() {
@@ -826,9 +947,6 @@ function onPositionUpdate(pos) {
   if (!S.map) { initMap(pos.latitude, pos.longitude); }
   if (!S.map) return;
 
-  updateHeading(pos);
-  animateCar(pos.latitude, pos.longitude);
-
   const speed = Math.round(pos.speedKmh || 0);
   setText('ndv-speed-val', String(speed));
   setText('ndv-stat-speed', String(speed));
@@ -837,14 +955,17 @@ function onPositionUpdate(pos) {
 
   if (S.navActive && S.coords.length) {
     updateProgress(pos);
-    updateRouteLine();
-    if (checkArrival(pos)) { finishNavigation(true); return; }
+    updateRouteLineThrottled();
+    if (checkArrival(pos)) { updateHeading(pos); registerFix(pos); finishNavigation(true); return; }
     renderGuidance(pos);
     if (S.offHits >= OFF_ROUTE_HITS) void reroute();
     drawSigns();
+  } else {
+    S.snap = null;
   }
 
-  moveCamera(pos);
+  updateHeading(pos);
+  registerFix(pos);
 }
 
 /* ------------------------------------------------------------------ arama ve kısayollar */
