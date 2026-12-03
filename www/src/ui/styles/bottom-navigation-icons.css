@@ -6,7 +6,7 @@
 .sda-bottom-nav .sda-nav-btn[aria-current="page"]{color:var(--sda-accent)!important;background:var(--sda-accent-soft)!important}
 @media(max-width:380px){.sda-bottom-nav .sda-nav-btn>span:not(.sda-icon){font-size:8px!important}}
 @media (orientation: landscape){
-  .sda-bottom-nav{flex-direction:column!important;justify-content:space-between!important;padding:6px 5px!important;border-top:0!important;gap:2px!important;background:var(--sda-bg-surface)!important}
+  .sda-bottom-nav{flex-direction:column!important;justify-content:space-between!important;padding:6px 5px 6px calc(5px + env(safe-area-inset-left,0px))!important;border-top:0!important;gap:2px!important;background:var(--sda-bg-surface)!important}
   .sda-bottom-nav .sda-nav-btn{flex:1 1 0!important;min-height:44px!important;max-height:58px!important;padding:3px 0!important;border-radius:14px!important}
   .sda-bottom-nav .sda-nav-btn .sda-icon{width:22px!important;height:22px!important;line-height:22px!important;font-size:22px!important;flex-basis:22px!important}
   .sda-bottom-nav .sda-nav-btn>span:not(.sda-icon){font-size:11px!important;line-height:13px!important;letter-spacing:0!important}

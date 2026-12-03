@@ -5,6 +5,9 @@
 .sda-dash-dots { display: none; }
 
 @media (orientation: landscape) {
+  /* Tam ekranda kameranın/çentiğin sağ tarafı kalırsa içerik altına girmesin. */
+  .sda-view { padding-right: calc(10px + env(safe-area-inset-right, 0px)); }
+
   /* --- Panel: ekranı dolduran sayfalı düzen (Düzenle modunda normal akış) --- */
   [data-view='dashboard'].sda-dash--paged:not([hidden]) {
     display: flex;
