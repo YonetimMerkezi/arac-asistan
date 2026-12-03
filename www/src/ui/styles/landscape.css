@@ -112,4 +112,23 @@
     gap: 8px;
   }
   [data-trip-list] > .sda-card { margin-bottom: 0 !important; }
+
+  /* --- Harita: kategori düğmeleri tek satır, harita kalan yüksekliği doldurur --- */
+  [data-view='navigation'] [data-nav-chrome] > div:first-child {
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+    gap: 6px !important;
+    margin-bottom: 6px !important;
+  }
+  [data-view='navigation'] .sda-category-btn { padding: 6px 8px !important; font-size: 0.78rem !important; min-height: 38px; }
+  [data-view='navigation'] [data-map] { height: calc(100dvh - 112px) !important; min-height: 200px !important; }
+
+  /* --- Ayarlar: iki sütun, sütunlar bağımsız akar (CSS columns bölümleri boş bırakıyordu) --- */
+  [data-view='settings']:not([hidden]) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-count: auto;
+    column-gap: 10px;
+    align-items: start;
+  }
+  [data-view='settings'] > .sda-set-sec { margin-bottom: 8px; }
 }

@@ -599,8 +599,8 @@ export class SdaGauge extends HTMLElement {
       :host([size="md"]) .wrap { max-width:230px; }
       :host([size="lg"]) .wrap { max-width:330px; }
       @media (orientation:landscape) {
-        :host([size="sm"]) .wrap { max-width:112px; }
-        :host([size="md"]) .wrap { max-width:150px; }
+        :host([size="sm"]) .wrap { max-width:96px; }
+        :host([size="md"]) .wrap { max-width:116px; }
         :host([size="lg"]) .wrap { max-width:250px; }
         .label { margin-top:4px; }
       }

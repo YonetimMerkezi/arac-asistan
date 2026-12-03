@@ -272,7 +272,7 @@ function injectCss() {
 @media(orientation:landscape){
 #ndv-root:not(.ndv-fullscreen){display:grid;grid-template-columns:minmax(0,1fr) 230px;grid-auto-rows:min-content;align-content:start;column-gap:8px;row-gap:6px;padding:6px;overflow-y:auto}
 #ndv-root:not(.ndv-fullscreen)>*{grid-column:2;min-width:0}
-#ndv-root:not(.ndv-fullscreen)>#ndv-map-wrap{grid-column:1;grid-row:1/12;height:100%;min-height:0}
+#ndv-root:not(.ndv-fullscreen)>#ndv-map-wrap{grid-column:1;grid-row:1/12;align-self:start;height:calc(100dvh - 12px);min-height:0}
 #ndv-root:not(.ndv-fullscreen) #ndv-stats{grid-template-columns:repeat(3,minmax(0,1fr))}
 #ndv-root:not(.ndv-fullscreen) .ndv-stat{padding:5px 2px}
 #ndv-root:not(.ndv-fullscreen) #ndv-set-favorites{display:none}
