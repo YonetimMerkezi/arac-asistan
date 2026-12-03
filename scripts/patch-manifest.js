@@ -150,6 +150,26 @@ function patchQueries(manifest) {
   return patched;
 }
 
+/**
+ * Ekranın telefon yan dönünce otomatik dönmesi için ana etkinliği "fullSensor"
+ * yapar (dikey, yatay ve ters yönler). Capacitor şablonu configChanges'ta
+ * orientation'ı zaten yönettiği için dönüşte etkinlik yeniden başlamaz.
+ * @param {string} manifest
+ * @returns {string}
+ */
+function patchOrientation(manifest) {
+  if (manifest.includes('android:screenOrientation')) {
+    console.log('[patch-manifest] screenOrientation zaten tanımlı.');
+    return manifest;
+  }
+  const patched = manifest.replace(/(<activity\b[^>]*android:name="[^"]*MainActivity")/, '$1\n            android:screenOrientation="fullSensor"');
+  if (patched === manifest) {
+    throw new Error('[patch-manifest] MainActivity bulunamadı, screenOrientation eklenemedi.');
+  }
+  console.log('[patch-manifest] screenOrientation=fullSensor eklendi.');
+  return patched;
+}
+
 function writeUpdatePaths() {
   mkdirSync('android/app/src/main/res/xml', { recursive: true });
   writeFileSync(
@@ -165,6 +185,7 @@ function main() {
   manifest = patchPermissions(manifest);
   manifest = patchServiceDeclaration(manifest);
   manifest = patchQueries(manifest);
+  manifest = patchOrientation(manifest);
   writeFileSync(MANIFEST_PATH, manifest, 'utf8');
 }
 
