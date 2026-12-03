@@ -3,6 +3,9 @@
  * ---------------------------------------------------------------------------
  * Yol hız limitleri (OpenStreetMap `maxspeed` etiketi).
  *
+ * Başarıyla indirilen hücreler cihaza (localStorage) da yazılır; Overpass çalışmasa
+ * ya da internet olmasa bile daha önce gidilen bölgelerin limitleri yerelden gelir.
+ *
  * Eskiden her konumda tek tek Overpass'e "en yakın yol" sorusu atılıyordu;
  * Overpass aynaları sık sık hata verdiği için limit hiç gelmiyordu. Şimdi:
  *   1. Aracın çevresindeki `maxspeed` etiketli yollar (geometrisiyle) hücre hücre (0,04°)
@@ -33,6 +36,57 @@ const RETRY_AFTER_MS = 25000;
 
 /** @type {Map<string, number>} */
 const failedAt = new Map();
+
+/** Kalıcı önbellek: en fazla bu kadar hücre tutulur (en eskiler atılır). */
+const STORE_PREFIX = 'sda.speedcell.';
+const STORE_MAX_CELLS = 40;
+/** Kalıcı hücrenin geçerlilik süresi (30 gün) - OSM limitleri nadiren değişir. */
+const STORE_TTL_MS = 30 * 24 * 3600 * 1000;
+
+function readStoredCell(key) {
+  try {
+    const raw = localStorage.getItem(STORE_PREFIX + key);
+    if (!raw) return null;
+    const data = JSON.parse(raw);
+    if (!data || Date.now() - data.at > STORE_TTL_MS) {
+      localStorage.removeItem(STORE_PREFIX + key);
+      return null;
+    }
+    return { at: data.at, ways: data.ways.map((w) => ({ limit: w[0], name: w[1], oneway: !!w[2], coords: w[3] })) };
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredCell(key, entry) {
+  try {
+    const compact = entry.ways.map((w) => [w.limit, w.name, w.oneway ? 1 : 0, w.coords.map(([a, b]) => [Math.round(a * 1e5) / 1e5, Math.round(b * 1e5) / 1e5])]);
+    const save = () => localStorage.setItem(STORE_PREFIX + key, JSON.stringify({ at: entry.at, ways: compact }));
+    try {
+      save();
+    } catch {
+      pruneStoredCells(0);
+      save();
+    }
+    pruneStoredCells(STORE_MAX_CELLS);
+  } catch (error) {
+    logWarn('speed-limit-service', 'Hız limiti hücresi cihaza yazılamadı', error);
+  }
+}
+
+/** Kalıcı hücre sayısını `keep` değerine indirir (en eski önce silinir). */
+function pruneStoredCells(keep) {
+  const items = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (!k?.startsWith(STORE_PREFIX)) continue;
+    let at = 0;
+    try { at = JSON.parse(localStorage.getItem(k)).at ?? 0; } catch { /* bozuk kayıt silinir */ }
+    items.push({ k, at });
+  }
+  items.sort((a, b) => b.at - a.at);
+  for (const { k } of items.slice(keep)) localStorage.removeItem(k);
+}
 
 /**
  * @typedef {Object} LimitWay
@@ -87,6 +141,11 @@ export function defaultLimitForRoadClass(roadClass, urban = false) {
 function loadCell(lat, lon) {
   const key = cellKey(lat, lon);
   if (cellCache.has(key)) return Promise.resolve();
+  const stored = readStoredCell(key);
+  if (stored) {
+    cellCache.set(key, stored);
+    return Promise.resolve();
+  }
   if (inflight.has(key)) return inflight.get(key);
   if (Date.now() - (failedAt.get(key) ?? 0) < RETRY_AFTER_MS) return Promise.resolve();
 
@@ -110,7 +169,9 @@ function loadCell(lat, lon) {
           coords: el.geometry.map((g) => [g.lat, g.lon]),
         });
       }
-      cellCache.set(key, { ways, at: Date.now() });
+      const entry = { ways, at: Date.now() };
+      cellCache.set(key, entry);
+      if (ways.length > 0) writeStoredCell(key, entry);
       logInfo('speed-limit-service', `Hız limiti hücresi yüklendi (${ways.length} yol)`);
     } catch (error) {
       failedAt.set(key, Date.now());
