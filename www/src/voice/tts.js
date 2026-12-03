@@ -73,6 +73,8 @@ export function speak(text) {
  */
 export function clearSpeechQueue() {
   queue.length = 0;
+  // Şu an okunan eski talimat da kesilsin (yönlendirmede en güncel cümle söylenmeli).
+  if (speaking) TextToSpeech.stop().catch(() => {});
 }
 
 /**
@@ -112,14 +114,18 @@ async function processQueue() {
   pauseListeningForSpeech();
 
   try {
-    await TextToSpeech.speak({
-      text: task.text,
-      lang: LANGUAGE,
-      rate: 1.0,
-      pitch: 1.0,
-      volume: 1.0,
-      category: 'ambient',
-    });
+    // Motor yanıt vermezse kuyruk sonsuza dek kilitlenmesin (sesli uyarıların tamamen susma sebeplerinden biri).
+    await Promise.race([
+      TextToSpeech.speak({
+        text: task.text,
+        lang: LANGUAGE,
+        rate: 1.0,
+        pitch: 1.0,
+        volume: 1.0,
+        category: 'ambient',
+      }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('TTS zaman aşımı')), 20000)),
+    ]);
     logInfo('tts', `Seslendirildi: "${task.text}"`);
   } catch (error) {
     logError('tts', `Seslendirme başarısız: "${task.text}"`, error);

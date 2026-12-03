@@ -15,7 +15,37 @@ import { saveRouteCache, getCachedRoute } from './route-cache.js';
 
 /** @type {string} OSRM halka açık sunucusu (yalnızca "driving" profili). */
 const DEFAULT_OSRM_ENDPOINT = 'https://router.project-osrm.org/route/v1/driving';
-let osrmEndpoint = DEFAULT_OSRM_ENDPOINT;
+/** Yedek: OpenStreetMap Vakfı'nın OSRM örneği (demo sunucudan genelde daha kararlı). */
+const BACKUP_OSRM_ENDPOINT = 'https://routing.openstreetmap.de/routed-car/route/v1/driving';
+const ROUTE_TIMEOUT_MS = 9000;
+let osrmEndpoint = BACKUP_OSRM_ENDPOINT;
+
+/**
+ * Rota isteğini sırayla tüm sunuculara dener (her biri zaman aşımlı); ilk başarılı yanıtı döner.
+ * @param {string} suffix - "{lon},{lat};{lon},{lat}?..." kısmı.
+ * @returns {Promise<any|null>}
+ */
+async function fetchRouteJson(suffix) {
+  const endpoints = [...new Set([osrmEndpoint, BACKUP_OSRM_ENDPOINT, DEFAULT_OSRM_ENDPOINT])];
+  for (const endpoint of endpoints) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ROUTE_TIMEOUT_MS);
+    try {
+      const response = await fetch(`${endpoint}/${suffix}`, { signal: controller.signal });
+      if (!response.ok) {
+        logWarn('route-service', `Rota sunucusu yanıtı başarısız (${endpoint}): HTTP ${response.status}`);
+        continue;
+      }
+      const data = await response.json();
+      if (data?.routes?.length) return data;
+    } catch (error) {
+      logWarn('route-service', `Rota sunucusuna ulaşılamadı: ${endpoint}`, error);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
 
 export function setRouteServiceEndpoint(endpoint) {
   const clean = String(endpoint || '').replace(/\/$/, '');
@@ -52,17 +82,9 @@ export async function getMultiPointRoute(waypoints) {
   if (waypoints.length < 2) return null;
 
   const coords = waypoints.map((w) => `${w.lon},${w.lat}`).join(';');
-  const url = `${osrmEndpoint}/${coords}?overview=full&geometries=geojson&steps=true`;
-
   try {
-    const response = await fetch(url);
-    if (!response.ok) {
-      logWarn('route-service', `OSRM (çok noktalı) yanıtı başarısız: HTTP ${response.status}`);
-      return null;
-    }
-
-    const data = await response.json();
-    const route = data.routes?.[0];
+    const data = await fetchRouteJson(`${coords}?overview=full&geometries=geojson&steps=true`);
+    const route = data?.routes?.[0];
     if (!route) return null;
 
     return parseRoute(route);
@@ -79,18 +101,10 @@ export async function getMultiPointRoute(waypoints) {
  * @returns {Promise<RouteResult[]|null>} İlk eleman EN İYİ rota - boşsa null.
  */
 export async function getDrivingRoute(from, to, options = {}) {
-  const url = `${osrmEndpoint}/${from.lon},${from.lat};${to.lon},${to.lat}`
-    + '?overview=full&geometries=geojson&alternatives=true&steps=true';
-
   try {
-    const response = await fetch(url);
-    if (!response.ok) {
-      logWarn('route-service', `OSRM yanıtı başarısız: HTTP ${response.status}`);
-      return null;
-    }
-
-    const data = await response.json();
-    const routes = data.routes ?? [];
+    const data = await fetchRouteJson(`${from.lon},${from.lat};${to.lon},${to.lat}`
+      + '?overview=full&geometries=geojson&alternatives=true&steps=true');
+    const routes = data?.routes ?? [];
     if (routes.length === 0) return null;
 
     const parsedRoutes = routes.map(parseRoute);
@@ -115,6 +129,8 @@ function parseRoute(osrmRoute) {
     .map((step) => ({
       instruction: translateManeuver(step.maneuver),
       distanceMeters: step.distance,
+      name: step.name || '',
+      exit: step.maneuver.exit ?? null,
       location: [step.maneuver.location[1], step.maneuver.location[0]],
     }))
     .filter((step) => step.instruction !== null);

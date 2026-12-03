@@ -24,6 +24,7 @@
 import * as esbuild from 'esbuild';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import fs from 'node:fs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const isWatch = process.argv.includes('--watch');
@@ -47,6 +48,12 @@ const buildOptions = {
  * Derlemeyi çalıştırır. Watch modunda esbuild context API'si kullanılır.
  */
 async function run() {
+  // MapLibre'nin stil dosyası: index.html bunu ./dist/maplibre-gl.css olarak yükler.
+  fs.mkdirSync(path.join(__dirname, 'www/dist'), { recursive: true });
+  fs.copyFileSync(
+    path.join(__dirname, 'node_modules/maplibre-gl/dist/maplibre-gl.css'),
+    path.join(__dirname, 'www/dist/maplibre-gl.css'),
+  );
   if (isWatch) {
     const ctx = await esbuild.context(buildOptions);
     await ctx.watch();
