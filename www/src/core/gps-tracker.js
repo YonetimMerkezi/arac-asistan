@@ -15,6 +15,7 @@
 import { Geolocation } from '@capacitor/geolocation';
 import { onStateChange as onBluetoothStateChange } from '../bluetooth/bluetooth-manager.js';
 import { haversineDistanceKm } from '../trip/geo-utils.js';
+import { getLivePidValue } from './vehicle-live-data-store.js';
 import { logError, logInfo, logWarn } from './logger.js';
 
 /**
@@ -159,6 +160,13 @@ function handlePosition(position) {
       // düşük hızları abartmasın diye bir eşik uygulanır.
       if (calculatedKmh > 3) speedKmh = calculatedKmh;
     }
+  }
+
+  // Araç OBD'ye bağlıysa ve hız (PID 0D) taze okunuyorsa GERÇEK araç hızı esas alınır: GPS hızı gecikmeli
+  // ya da (konumdan türetilince) sıçramalı olabilir ve hız uyarısını yanlış tetikler.
+  const obdSpeed = getLivePidValue('0D');
+  if (obdSpeed && Number.isFinite(obdSpeed.value) && obdSpeed.value >= 0) {
+    speedKmh = obdSpeed.value;
   }
 
   previousRawReading = { lat: latitude, lon: longitude, timestamp: now };
