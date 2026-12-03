@@ -46,3 +46,20 @@ export async function launchMusicApp() {
   logWarn('app-launcher', 'Yüklü hiçbir müzik uygulaması bulunamadı');
   return { ok: false };
 }
+
+/**
+ * Hedefe Google Haritalar'da sesli yönlendirmeyi başlatır (uygulamadan çıkar, Haritalar açılır).
+ * @param {number} lat
+ * @param {number} lon
+ * @returns {Promise<boolean>}
+ */
+export async function openGoogleMapsNavigation(lat, lon) {
+  try {
+    await AppLauncher.openNavigation({ lat, lon });
+    logInfo('app-launcher', 'Google Haritalar yönlendirmesi açıldı');
+    return true;
+  } catch (error) {
+    logWarn('app-launcher', 'Google Haritalar açılamadı', error);
+    return false;
+  }
+}

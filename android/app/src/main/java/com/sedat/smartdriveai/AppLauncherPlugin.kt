@@ -59,6 +59,40 @@ class AppLauncherPlugin : Plugin() {
     }
 
     /**
+     * Hedef koordinatlarina Google Haritalar'da sesli yonlendirmeyi baslatir.
+     * Google Haritalar yuklu degilse ayni baglantiyi tarayici/varsayilan harita uygulamasi acar.
+     */
+    @PluginMethod
+    fun openNavigation(call: PluginCall) {
+        val lat = call.getDouble("lat")
+        val lon = call.getDouble("lon")
+        if (lat == null || lon == null) {
+            call.reject("lat ve lon zorunlu")
+            return
+        }
+        try {
+            val gmm = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("google.navigation:q=$lat,$lon&mode=d"))
+            gmm.setPackage("com.google.android.apps.maps")
+            gmm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (gmm.resolveActivity(context.packageManager) != null) {
+                context.startActivity(gmm)
+            } else {
+                val web = Intent(
+                    Intent.ACTION_VIEW,
+                    android.net.Uri.parse("https://www.google.com/maps/dir/?api=1&destination=$lat,$lon&travelmode=driving&dir_action=navigate"),
+                )
+                web.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(web)
+            }
+            val result = JSObject()
+            result.put("launched", true)
+            call.resolve(result)
+        } catch (e: Exception) {
+            call.reject("Navigasyon acilamadi: ${e.message}", e)
+        }
+    }
+
+    /**
      * Verilen paket adinin cihazda yuklu olup olmadigini kontrol eder -
      * JS tarafi birden fazla aday muzik uygulamasi arasindan YUKLU olani
      * secmek icin bunu kullanir (bkz. core/app-launcher.js).

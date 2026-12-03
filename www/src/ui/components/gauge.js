@@ -439,7 +439,7 @@ export class SdaGauge extends HTMLElement {
           ${redline}
           ${ticks}
           ${labels}
-          <rect x="62" y="107" width="36" height="25" rx="5" fill="#04060a" stroke="#2c333b" stroke-width="1"/>
+          <rect x="57" y="107" width="46" height="25" rx="5" fill="#04060a" stroke="#2c333b" stroke-width="1"/>
           <g data-needle>
             <path d="M ${80 - 14} ${80 - 3.2} L ${80 + 62} 80 L ${80 - 14} ${80 + 3.2} Z" class="rt-needle"/>
           </g>
@@ -447,9 +447,11 @@ export class SdaGauge extends HTMLElement {
           <circle cx="80" cy="80" r="5.5" fill="#0b0e12"/>
           <circle cx="80" cy="80" r="2" class="hub"/>
         </svg>
-        <div class="readout" style="justify-content:flex-end;padding-bottom:8%;">
-          <span class="val val--digital" data-val style="--fs:${m.size === 'lg' ? 8.2 : 7.8}cqw">--</span>
-          <span class="unit unit--tiny">${escapeHtml(m.unit)}</span>
+        <div class="readout" style="inset:auto;left:0;right:0;top:66.9%;height:15.6%;justify-content:center;">
+          <span class="val val--digital" data-val style="--fs:${m.size === 'lg' ? 7.2 : 6.8}cqw;line-height:1;margin:0">--</span>
+        </div>
+        <div class="readout" style="inset:auto;left:0;right:0;top:83.5%;justify-content:flex-start;">
+          <span class="unit unit--tiny" style="margin-top:0">${escapeHtml(m.unit)}</span>
         </div>
       </div>`;
   }
