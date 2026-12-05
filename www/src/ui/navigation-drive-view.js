@@ -190,7 +190,7 @@ function ensureLayout() {
       <div id="ndv-map"></div>
       <div id="ndv-loading"><div class="ndv-spinner"></div><b>Harita hazırlanıyor</b><span id="ndv-loading-text">Konum alınıyor…</span></div>
       <div id="ndv-top-info">
-        <div id="ndv-speed-card"><strong id="ndv-speed-val">0</strong><span>km/sa</span></div>
+        <div id="ndv-speed-card"><strong id="ndv-speed-val">0</strong><span>km/sa</span><small id="ndv-speed-src"></small></div>
         <div id="ndv-limit-badge"><small id="ndv-limit-est"></small><span id="ndv-limit-val">--</span></div>
       </div>
       <div id="ndv-camera-badge">● Radar</div>
@@ -244,6 +244,8 @@ function injectCss() {
 #ndv-speed-card.over{border-color:#ff3b30;background:#5a0f0cee}
 #ndv-speed-card strong{font-size:22px;line-height:1;color:#fff}
 #ndv-speed-card span{font-size:8px;color:#bbb}
+#ndv-speed-card small{font-size:7px;font-weight:800;color:#6ee7a0;line-height:1}
+#ndv-speed-card small.gps{color:#fbbf24}
 #ndv-limit-badge{position:relative;width:54px;height:54px;border-radius:50%;background:#fff;border:5px solid #e02020;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px #0005}
 #ndv-limit-val{color:#111;font-weight:900;font-size:19px;line-height:1}
 #ndv-limit-est{position:absolute;top:-6px;right:-4px;font-size:13px;font-weight:900;color:#fff;text-shadow:0 0 3px #000,0 0 3px #000}
@@ -1079,6 +1081,8 @@ function onPositionUpdate(pos) {
   const speed = Math.round(pos.speedKmh || 0);
   setText('ndv-speed-val', String(speed));
   setText('ndv-stat-speed', String(speed));
+  const srcEl = el('ndv-speed-src');
+  if (srcEl) { srcEl.textContent = pos.speedSource === 'obd' ? 'OBD' : 'GPS'; srcEl.className = pos.speedSource === 'obd' ? '' : 'gps'; }
 
   updateLimit(pos);
 
@@ -1144,7 +1148,7 @@ function renderSuggestions(items, { chips = false, heading = '', googleQuery = '
     void Browser.open({ url: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(googleQuery)}${p ? `&center=${p.latitude},${p.longitude}` : ''}` });
   });
   show('ndv-suggestions', 'block');
-  box.querySelectorAll('.ndv-sug').forEach((button) => { button.onclick = () => void chooseDestination(items[Number(button.dataset.i)]); });
+  box.querySelectorAll('.ndv-sug[data-i]').forEach((button) => { button.onclick = () => void chooseDestination(items[Number(button.dataset.i)]); });
   box.querySelectorAll('.ndv-chip').forEach((chip) => { chip.onclick = () => void searchCategory(chip.dataset.cat); });
 }
 
@@ -1199,9 +1203,26 @@ function search(query) {
   if (category) { S.searchTimer = setTimeout(() => void searchCategory(category), 250); return; }
   S.searchTimer = setTimeout(async () => {
     try {
-      const results = await searchAddress(query, 6);
+      let results = await searchAddress(query, 6);
+      let heading = '';
+      if (!results.length) {
+        const words = query.split(/\s+/).filter(Boolean);
+        // 1) yer türü kelimesi + isim ("Karabalık avm"): o türün yakındakileri arasında isim eşleşeni, yoksa en yakınlar
+        const catWord = words.find((w) => detectCategory(w));
+        const pos = S.lastPos || getLastPosition();
+        if (catWord && pos) {
+          const rest = words.filter((w) => w !== catWord).map((w) => w.toLocaleLowerCase('tr-TR'));
+          const list = await findNearbyPlaces(detectCategory(catWord), pos.latitude, pos.longitude, 25000);
+          const named = rest.length ? list.filter((p) => rest.every((t) => p.name.toLocaleLowerCase('tr-TR').includes(t))) : [];
+          const pick = (named.length ? named : list).slice(0, 8);
+          results = pick.map((p) => ({ title: p.name, subtitle: '', lat: p.lat, lon: p.lon, distanceKm: p.distanceKm }));
+          heading = named.length ? '' : 'Tam eşleşme yok; yakındaki benzer yerler';
+        }
+        // 2) hâlâ boşsa son kelimeyi atıp tekrar dene ("Karabalık avm" -> "Karabalık")
+        if (!results.length && words.length > 1) results = await searchAddress(words.slice(0, -1).join(' '), 6);
+      }
       if (seq !== S.searchSeq) return;
-      renderSuggestions(results, { googleQuery: query });
+      renderSuggestions(results, { googleQuery: query, heading });
     } catch (error) {
       logWarn('navigation', 'Adres araması başarısız', error);
     }

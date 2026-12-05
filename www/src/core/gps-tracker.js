@@ -24,6 +24,7 @@ import { logError, logInfo, logWarn } from './logger.js';
  * @property {number} longitude
  * @property {number} speedKmh - 0 veya pozitif; GPS hız verisi yoksa 0.
  * @property {number|null} headingDeg - Pusula yönü (derece), yoksa null.
+ * @property {'obd'|'gps'} [speedSource] - Hızın kaynağı: araç (OBD) ya da GPS.
  * @property {number} accuracy - Metre.
  * @property {number|null} altitude - Rakım (metre), cihaz/GPS sağlamıyorsa null.
  * @property {number} timestamp - Unix ms.
@@ -190,8 +191,10 @@ function handlePosition(position) {
   // Araç OBD'ye bağlıysa ve hız (PID 0D) taze okunuyorsa GERÇEK araç hızı esas alınır: GPS hızı gecikmeli
   // ya da (konumdan türetilince) sıçramalı olabilir ve hız uyarısını yanlış tetikler.
   const obdSpeed = getLivePidValue('0D');
+  let speedSource = 'gps';
   if (obdSpeed && Number.isFinite(obdSpeed.value) && obdSpeed.value >= 0) {
     speedKmh = obdSpeed.value;
+    speedSource = 'obd';
   }
 
   if (now - lastStoredAt > 5000) {
@@ -205,6 +208,7 @@ function handlePosition(position) {
     latitude,
     longitude,
     speedKmh,
+    speedSource,
     headingDeg: typeof heading === 'number' && !Number.isNaN(heading) ? heading : null,
     accuracy,
     altitude: typeof altitude === 'number' && !Number.isNaN(altitude) ? altitude : null,

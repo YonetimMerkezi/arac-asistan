@@ -48,6 +48,8 @@ const HOT_PIDS = new Set(['0C', '0D']);
 /** Bir tur için okuma sırası: widget listesi + ortada sıcak PID'lerin ikinci okuması. */
 function buildPassOrder(widgets) {
   const order = [...widgets];
+  // Hız (0D) panelde olmasa bile okunur: navigasyon, hız uyarısı ve yolculuk kaydı gerçek araç hızını bundan alır.
+  if (!widgets.some((w) => w.pid === '0D')) order.unshift({ pid: '0D', synthetic: true });
   const hot = widgets.filter((w) => HOT_PIDS.has(w.pid));
   if (hot.length && widgets.length > 3) order.splice(Math.ceil(order.length / 2), 0, ...hot);
   return order;
