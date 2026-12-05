@@ -18,6 +18,7 @@ import { openOfflineRegionPanel } from './offline-region-panel.js';
 import { bindTapRouteMode } from './navigation-tap-route.js';
 import { getFuelStationCache, onFuelStationCacheUpdate, forceRefreshFuelStationCache } from '../maps/fuel-station-cache.js';
 import { registerRefreshHandler } from '../core/refresh-registry.js';
+import { hasTomTom, getTomTomKey } from '../maps/tomtom-places.js';
 import { renderFuelPanel, clearFuelPanel } from './navigation-fuel-panel.js';
 import { mountGpsDetailCard } from './components/gps-detail-card.js';
 import { iconMarkup } from './icons.js';
@@ -86,11 +87,16 @@ export function initNavigationView() {
   }
 
   map = L.map(mapElement, { center: DEFAULT_CENTER, zoom: 6, zoomControl: true, attributionControl: true });
-  const streetLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    attribution: '© OpenStreetMap katkıda bulunanlar', maxZoom: 19, crossOrigin: true,
+  // Haritanın kendisi de en güncel kaynaktan: TomTom anahtarı varsa TomTom karoları, yoksa/hata verirse OpenStreetMap.
+  const OSM_URL = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
+  const useTomTom = hasTomTom();
+  const streetLayer = L.tileLayer(useTomTom ? `https://api.tomtom.com/map/1/tile/basic/main/{z}/{x}/{y}.png?key=${getTomTomKey()}&tileSize=256` : OSM_URL, {
+    attribution: useTomTom ? '© TomTom, © OpenStreetMap katkıda bulunanlar' : '© OpenStreetMap katkıda bulunanlar', maxZoom: 19, crossOrigin: true,
   }).addTo(map);
 
+  let tomtomErrors = 0;
   streetLayer.on('tileerror', () => {
+    if (useTomTom && ++tomtomErrors === 3) { streetLayer.setUrl(OSM_URL); logWarn('navigation-view', 'TomTom karoları yüklenemedi; OpenStreetMap kullanılıyor'); }
     const statusEl = container.querySelector('[data-status]');
     if (statusEl && !statusEl.textContent) statusEl.textContent = 'Harita karoları yüklenemedi. İnternet bağlantınızı kontrol edin.';
   });

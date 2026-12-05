@@ -42,6 +42,13 @@ import { logInfo, logWarn } from '../core/logger.js';
 /* ------------------------------------------------------------------ sabitler */
 
 const STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
+
+/** En güncel harita verisi TomTom'da olduğundan anahtar varsa onun vektör stili kullanılır (tercih ve hatada OSM'e dönülür). */
+const tomtomStyleUrl = () => `https://api.tomtom.com/style/1/style/22.2.1-9?key=${getTomTomKey()}&map=2/basic_street-light&poi=2/poi_light`;
+const wantsTomTom = () => {
+  try { return hasTomTom() && localStorage.getItem('sda.nav.base') !== 'osm'; } catch { return hasTomTom(); }
+};
+const baseStyleUrl = () => (wantsTomTom() ? tomtomStyleUrl() : STYLE_URL);
 const RASTER_STYLE = {
   version: 8,
   sources: { osm: { type: 'raster', tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 19, attribution: '© OpenStreetMap' } },
@@ -61,6 +68,7 @@ const SIGN_AHEAD_POINTS = 260;
 const S = {
   map: null,
   styleFailedOver: false,
+  baseMap: 'osm',
   ready: false,
   carMarker: null,
   carEl: null,
@@ -219,6 +227,7 @@ function ensureLayout() {
       <div id="ndv-banner" style="display:none"></div>
       <div id="ndv-fuel-filter" style="display:none"></div>
       <div id="ndv-pin-card" style="display:none"></div>
+      <button id="ndv-base-btn" type="button" aria-label="Harita kaynağı">🗺</button>
       <button id="ndv-traffic-btn" type="button" aria-label="Trafik yoğunluğu">🚦</button>
       <button id="ndv-fuel-btn" type="button" aria-label="Benzinlikler">⛽</button>
       <button id="ndv-sat-btn" type="button" aria-label="Uydu görünümü">🛰</button>
@@ -279,13 +288,15 @@ function injectCss() {
 #ndv-limit-val{color:#111;font-weight:900;font-size:19px;line-height:1}
 #ndv-limit-est{position:absolute;top:-6px;right:-4px;font-size:13px;font-weight:900;color:#fff;text-shadow:0 0 3px #000,0 0 3px #000}
 #ndv-camera-badge{display:none;position:absolute;right:10px;bottom:120px;z-index:10;background:#dc2626e8;color:#fff;padding:7px 11px;border-radius:10px;font-size:12px;font-weight:800}
-#ndv-follow-btn,#ndv-voice-btn,#ndv-sat-btn,#ndv-fuel-btn,#ndv-traffic-btn{position:absolute;right:10px;z-index:15;width:46px;height:46px;border:0;border-radius:50%;background:#0e1118eb;color:#fff;font-size:21px}
+#ndv-follow-btn,#ndv-voice-btn,#ndv-sat-btn,#ndv-fuel-btn,#ndv-traffic-btn,#ndv-base-btn{position:absolute;right:10px;z-index:15;width:46px;height:46px;border:0;border-radius:50%;background:#0e1118eb;color:#fff;font-size:21px}
 #ndv-follow-btn{bottom:10px}
 #ndv-follow-btn.active{outline:3px solid #22c55e}
 #ndv-voice-btn{bottom:64px;font-size:18px}
 #ndv-sat-btn{bottom:118px;font-size:18px}
 #ndv-fuel-btn{bottom:172px;font-size:18px}
 #ndv-traffic-btn{bottom:226px;font-size:18px}
+#ndv-base-btn{bottom:280px;font-size:18px}
+#ndv-base-btn.active{outline:3px solid #FFD54A}
 #ndv-traffic-btn.active{outline:3px solid #22c55e}
 #ndv-lanes{display:none;position:absolute;left:0;top:calc(100% + 6px);gap:5px;z-index:12}
 #ndv-lanes .ln{min-width:34px;height:40px;padding:0 5px;border-radius:9px;background:#0e1118f2;color:#8992a3;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:900;border:2px solid transparent}
@@ -479,7 +490,7 @@ function ensureBuildings3d(map) {
     const layers = map.getStyle()?.layers ?? [];
     const existing = layers.filter((l) => l.type === 'fill-extrusion');
     existing.forEach((l) => map.setLayoutProperty(l.id, 'visibility', 'visible'));
-    if (existing.length || map.getLayer('ndv-buildings-3d')) return;
+    if (existing.length || map.getLayer('ndv-buildings-3d') || S.baseMap !== 'osm') return;
     const src = Object.entries(map.getStyle().sources ?? {}).find(([, v]) => v.type === 'vector')?.[0];
     if (!src) return;
     map.addLayer({
@@ -533,7 +544,7 @@ function initMap(lat, lon) {
 
   S.map = new maplibregl.Map({
     container,
-    style: STYLE_URL,
+    style: (S.baseMap = wantsTomTom() ? 'tomtom' : 'osm') === 'tomtom' ? tomtomStyleUrl() : STYLE_URL,
     center: [lon, lat],
     zoom: 16,
     pitch: 0,
@@ -551,11 +562,11 @@ function initMap(lat, lon) {
 
   const hideLoading = () => el('ndv-loading')?.classList.add('hidden');
   S.map.on('load', () => { S.ready = true; addRouteLayers(); applyMapType(); hideLoading(); refreshFavorites(); });
-  S.map.on('style.load', () => { addRouteLayers(); applyMapType(); });
+  S.map.on('style.load', () => { addRouteLayers(); applyMapType(); restoreOverlays(); });
   S.map.on('error', (event) => {
     const status = event?.error?.status;
     // Stil yüklenemediyse (ağ/sunucu) basit OSM karolarına geç; harita boş kalmasın.
-    if (!S.ready && !S.styleFailedOver && (status === undefined || status >= 400)) failOverToRaster('stil hatası');
+    if (!S.ready && !S.styleFailedOver && Date.now() - (S.failoverAt || 0) > 4000 && (status === undefined || status >= 400)) failOverToRaster('stil hatası');
   });
   setTimeout(() => { if (!S.ready && !S.styleFailedOver) failOverToRaster('stil zaman aşımı'); }, STYLE_TIMEOUT_MS);
 
@@ -582,7 +593,36 @@ function initMap(lat, lon) {
   [100, 400, 900].forEach((t) => setTimeout(() => S.map?.resize(), t));
 }
 
+/** Stil değişince (TomTom <-> OSM) kaybolan rota katmanı verilerini yeniden yükler. */
+function restoreOverlays() {
+  if (!S.coords?.length) return;
+  updateRouteLine();
+  S.map?.getSource('alt-routes')?.setData({ type: 'FeatureCollection', features: (S.alts ?? []).filter((_, i) => i !== S.altIdx).map((r) => lineData(r.coordinates)) });
+}
+
+/** Harita kaynağını değiştirir (TomTom <-> OpenStreetMap); seçim hatırlanır. */
+function toggleBaseMap() {
+  if (!S.map) return;
+  if (!hasTomTom()) { banner('TomTom haritası için Ayarlar > Uygulama bölümünden TomTom anahtarı girmelisin.', 5000); return; }
+  const next = S.baseMap === 'tomtom' ? 'osm' : 'tomtom';
+  try { localStorage.setItem('sda.nav.base', next); } catch { /* önemsiz */ }
+  S.baseMap = next;
+  S.styleFailedOver = false;
+  S.map.setStyle(next === 'tomtom' ? tomtomStyleUrl() : STYLE_URL);
+  el('ndv-base-btn')?.classList.toggle('active', next === 'tomtom');
+  banner(next === 'tomtom' ? 'Harita: TomTom (güncel yol verisi)' : 'Harita: OpenStreetMap', 3000);
+}
+
 function failOverToRaster(reason) {
+  if (S.baseMap === 'tomtom' && !S.ready) {
+    // TomTom stili açılamadı: önce OpenStreetMap vektör haritasına dön, o da olmazsa karo haritasına.
+    logWarn('navigation', `TomTom haritası açılamadı (${reason}); OpenStreetMap'e geçiliyor`);
+    S.baseMap = 'osm';
+    S.failoverAt = Date.now();
+    try { S.map.setStyle(STYLE_URL); } catch (error) { logWarn('navigation', 'OSM stili ayarlanamadı', error); }
+    setTimeout(() => { if (!S.ready && !S.styleFailedOver) failOverToRaster('stil zaman aşımı'); }, STYLE_TIMEOUT_MS);
+    return;
+  }
   if (!S.map || S.styleFailedOver) return;
   S.styleFailedOver = true;
   logWarn('navigation', `Vektör harita açılamadı (${reason}); OSM karolarına geçiliyor`);
@@ -949,7 +989,7 @@ function updateHeading(pos) {
 
 function estimateLimitFromTiles(pos) {
   const map = S.map;
-  if (!map || !S.ready || S.styleFailedOver) return null;
+  if (!map || !S.ready || S.styleFailedOver || S.baseMap !== 'osm') return null;
   try {
     const p = map.project([pos.longitude, pos.latitude]);
     const box = [[p.x - 7, p.y - 7], [p.x + 7, p.y + 7]];
@@ -1780,6 +1820,8 @@ function bindEvents() {
   el('ndv-follow-btn')?.addEventListener('click', () => setFollow(true));
   el('ndv-sat-btn')?.addEventListener('click', toggleSatellite);
   el('ndv-traffic-btn')?.addEventListener('click', toggleTraffic);
+  el('ndv-base-btn')?.addEventListener('click', toggleBaseMap);
+  el('ndv-base-btn')?.classList.toggle('active', wantsTomTom());
   el('ndv-fuel-btn')?.addEventListener('click', toggleFuel);
   onFuelStationCacheUpdate(() => { if (S.fuelOn) renderFuelMarkers(); });
   el('ndv-voice-btn')?.addEventListener('click', () => {
