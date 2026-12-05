@@ -9,6 +9,7 @@
  * ---------------------------------------------------------------------------
  */
 
+import { googleNearby, hasGooglePlaces } from './google-places.js';
 import { queryNearbyTaggedNodes } from './overpass-client.js';
 import { haversineDistanceKm } from '../trip/geo-utils.js';
 import { listCachedPoisByCategory } from './offline-region-store.js';
@@ -129,6 +130,12 @@ function defaultNameFor(category) {
 }
 
 
+/** Google Places yer türü karşılıkları. */
+const GOOGLE_TYPES = {
+  fuel: ['gas_station'], parking: ['parking'], service: ['car_repair'], hospital: ['hospital'], pharmacy: ['pharmacy'],
+  market: ['supermarket', 'grocery_store'], restaurant: ['restaurant'], cafe: ['cafe'], mall: ['shopping_mall'],
+};
+
 /** Photon (osm_tag süzgeci) ve Nominatim (sınırlı görünüm kutusu) için kategori karşılıkları. */
 const ALT_SOURCE_TERMS = {
   fuel: ['amenity:fuel', 'benzin istasyonu'],
@@ -186,6 +193,7 @@ export async function findNearbyPlaces(category, lat, lon, radiusMeters = 8000) 
     findNearbyPoi(category, lat, lon, radiusMeters),
     photonCategory(category, lat, lon),
     nominatimCategory(category, lat, lon, radiusMeters),
+    hasGooglePlaces() ? googleNearby(GOOGLE_TYPES[category], lat, lon, radiusMeters).then((rs) => rs.map((r) => ({ id: r.id, name: r.title, brand: null, lat: r.lat, lon: r.lon }))) : Promise.resolve([]),
   ]);
   const merged = [];
   for (const r of settled) {

@@ -31,11 +31,22 @@ import { refreshCorridors } from '../maps/average-speed-corridor.js';
 import { getEcuStatus, onEcuStatusChange } from '../obd/ecu-connection-store.js';
 import { openDiagnosticsLogModal } from './diagnostics-log-view.js';
 import { logWarn } from '../core/logger.js';
+import { getGooglePlacesKey, setGooglePlacesKey, hasGooglePlaces } from '../maps/google-places.js';
 import { sectionMarkup, groupMarkup, rowMarkup, switchMarkup, segMarkup, setSwitch, bindSwitchRows } from './settings-ui.js';
 
 /**
  * Ayarlar görünümünü başlatır.
  */
+function bindGoogleKey(container) {
+  const input = container.querySelector('[data-google-key-input]');
+  const status = container.querySelector('[data-google-key-status]');
+  if (!input) return;
+  const show = () => { if (status) status.textContent = hasGooglePlaces() ? 'Google araması açık.' : 'Anahtar girilmedi; yalnızca OpenStreetMap kaynakları kullanılıyor.'; };
+  input.value = getGooglePlacesKey();
+  show();
+  input.addEventListener('change', () => { setGooglePlacesKey(input.value); show(); });
+}
+
 export function initSettingsView() {
   const container = document.querySelector('[data-view="settings"]');
   if (!container) {
@@ -130,6 +141,11 @@ function render(container) {
       ${rowMarkup({ title: 'Telefon açılışında bildirim', desc: '"Araca bağlanmak için dokunun" bildirimi gösterilir. Android kısıtlaması nedeniyle tamamen kendiliğinden açılamaz', isSwitch: true, control: switchMarkup('data-boot-notification-toggle') })}
       ${rowMarkup({ title: 'Ekran açık kalsın', desc: 'Uygulama açıkken ekran kararmaz (pili daha çok tüketir)', isSwitch: true, control: switchMarkup('data-keep-awake-toggle') })}
       ${rowMarkup({
+        title: 'Google yer arama anahtarı', stack: true,
+        desc: 'İsteğe bağlı. Girersen aramalar Google Places ile de yapılır (market, lokanta, AVM vb. çok daha kapsamlı). Anahtar yalnızca bu cihazda saklanır.',
+        control: '<input type="password" data-google-key-input class="sda-select" placeholder="Google Places API anahtarı" autocomplete="off" spellcheck="false"><p class="sda-set-row__desc" data-google-key-status></p>',
+      })}
+      ${rowMarkup({
         title: 'Haritadaki araç işaretçisi', stack: true,
         control: segMarkup('data-marker-shape', [['arrow', 'Ok'], ['car', 'Araba'], ['dot', 'Nokta']]),
       })}
@@ -192,6 +208,7 @@ function render(container) {
   bindCorridorForm(container);
   void renderCorridorList(container);
   bindSwitchRows(container);
+  bindGoogleKey(container);
 }
 
 /**
