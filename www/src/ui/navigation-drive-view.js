@@ -31,7 +31,7 @@ import { onViewChange } from '../core/view-router.js';
 import { openGoogleMapsNavigation } from '../core/app-launcher.js';
 import { getFavoriteLocation, setFavoriteLocation, listFavoriteLocations, removeFavoriteLocation } from '../maps/favorites-store.js';
 import { getFuelStationCache, onFuelStationCacheUpdate, forceRefreshFuelStationCache } from '../maps/fuel-station-cache.js';
-import { matchStationByName } from '../maps/fuel-price-service.js';
+import { matchStationByName, resolveLpgPrice } from '../maps/fuel-price-service.js';
 import { speak, clearSpeechQueue } from '../voice/tts.js';
 import { logInfo, logWarn } from '../core/logger.js';
 
@@ -264,6 +264,7 @@ function injectCss() {
 #ndv-fuel-btn{bottom:172px;font-size:18px}
 #ndv-fuel-btn.active{outline:3px solid #FFD54A}
 .ndv-fuel-pill{padding:3px 7px;border-radius:9px;background:#FFD54A;color:#1c1500;font-size:12px;font-weight:900;border:2px solid #1c1500;box-shadow:0 2px 5px #0007;white-space:nowrap}
+.ndv-fuel-pill .lpg{display:block;margin-top:1px;padding-top:1px;border-top:1px solid #1c150055;font-size:11px}
 .ndv-fuel-pill.none{background:#cfd4dc}
 #ndv-pin-card{position:absolute;left:10px;right:66px;bottom:10px;z-index:20;padding:10px;border-radius:14px;background:#0e1118f2;color:#fff;box-shadow:0 8px 24px #0008;display:flex;flex-direction:column;gap:8px}
 #ndv-pin-card input{width:100%;box-sizing:border-box;padding:9px 10px;border-radius:9px;border:1px solid #ffffff30;background:#1b212c;color:#fff;font-size:14px;font-weight:700}
@@ -528,8 +529,11 @@ function renderFuelMarkers() {
   stations.forEach((st) => {
     const price = matchStationByName(cache.prices ?? [], st.brand || st.name);
     const node = document.createElement('div');
-    node.className = `ndv-fuel-pill${price?.benzin ? '' : ' none'}`;
-    node.textContent = price?.benzin ? `⛽ ${fmtPrice(price.benzin)}` : '⛽';
+    const lpg = price ? resolveLpgPrice(price.dagitici, price.lpg, cache.prices ?? []).price : null;
+    node.className = `ndv-fuel-pill${price?.benzin || lpg ? '' : ' none'}`;
+    node.innerHTML = price?.benzin || lpg
+      ? `⛽ ${price?.benzin ? fmtPrice(price.benzin) : '–'}${lpg ? `<span class="lpg">LPG ${fmtPrice(lpg)}</span>` : ''}`
+      : '⛽';
     node.onclick = (e) => { e.stopPropagation(); S.markerTapAt = Date.now(); showFuelCard(st, price); };
     S.fuelMarkers.push(new maplibregl.Marker({ element: node, anchor: 'bottom' }).setLngLat([st.lon, st.lat]).addTo(S.map));
   });
@@ -553,7 +557,7 @@ function showFuelCard(st, price) {
   const brand = price?.dagitici || st.brand || '';
   const row = (label, v) => `<div style="flex:1;text-align:center;background:#1b212c;border-radius:9px;padding:6px 2px"><small>${label}</small><div style="font-size:15px;font-weight:900">${fmtPrice(v)}</div></div>`;
   card.innerHTML = `<b style="font-size:14px">${escapeHtml(name)}</b><small>${escapeHtml([brand, st.distanceKm != null ? formatKm(st.distanceKm) : ''].filter(Boolean).join(' · '))}</small>
-    ${price ? `<div class="ndv-pin-row">${row('Benzin', price.benzin)}${row('Motorin', price.motorin)}${row('LPG', price.lpg)}</div><small>Fiyat, markanın il/ilçe liste fiyatıdır${price.tarih ? ` · ${escapeHtml(price.tarih)}` : ''}; istasyonda küçük fark olabilir.</small>` : '<small>Bu istasyon için fiyat bulunamadı.</small>'}
+    ${price ? `<div class="ndv-pin-row">${row('Benzin', price.benzin)}${row('Motorin', price.motorin)}${row('LPG', resolveLpgPrice(price.dagitici, price.lpg, getFuelStationCache().prices ?? []).price)}</div><small>Fiyat, markanın il/ilçe liste fiyatıdır${price.tarih ? ` · ${escapeHtml(price.tarih)}` : ''}; istasyonda küçük fark olabilir.</small>` : '<small>Bu istasyon için fiyat bulunamadı.</small>'}
     <div class="ndv-pin-row"><button class="go" data-pin="route" type="button">Rota</button><button data-pin="fav" type="button">★ Favori</button><button class="x" data-pin="close" type="button" aria-label="Kapat">×</button></div>`;
   show('ndv-pin-card', 'flex');
   card.onclick = async (e) => {
