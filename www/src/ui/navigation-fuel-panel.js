@@ -209,7 +209,7 @@ function lpgProviderOptionsHtml(brand) {
  * @param {import('../maps/fuel-price-service.js').FuelStationPrice[]} prices
  * @returns {string|null}
  */
-function resolveStationBrand(poi, prices) {
+export function resolveStationBrand(poi, prices) {
   const manual = poi.id !== null && poi.id !== undefined ? getAssignedBrand(poi.id) : null;
   if (manual) return manual;
   if (poi.brand) return poi.brand;
