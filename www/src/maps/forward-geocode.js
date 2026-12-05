@@ -14,6 +14,7 @@
 
 import { logWarn } from '../core/logger.js';
 import { getLastPosition } from '../core/gps-tracker.js';
+import { runOverpassQuery } from './overpass-client.js';
 import { haversineDistanceKm } from '../trip/geo-utils.js';
 
 /** @type {string} Nominatim halka açık arama uç noktası. */
@@ -70,6 +71,30 @@ async function searchNominatim(query, limit, near) {
   });
 }
 
+/** Üçüncü kaynak: bulunduğun çevredeki (25 km) OSM işletme/yer adları (Photon'un bulamadığı küçük yerler için). */
+async function searchOverpassNamed(query, near) {
+  if (!near || query.length < 3) return [];
+  const safe = query.replace(/[^\p{L}\p{N} ]/gu, '').trim();
+  if (safe.length < 3) return [];
+  const q = `[out:json][timeout:6];nwr["name"~"${safe}",i](around:25000,${near.lat.toFixed(4)},${near.lon.toFixed(4)});out center 12;`;
+  const elements = await Promise.race([runOverpassQuery(q), new Promise((resolve) => setTimeout(() => resolve([]), 4500))]);
+  return elements
+    .map((el) => ({ title: el.tags?.name ?? '', subtitle: [el.tags?.['addr:street'], el.tags?.['addr:district'] ?? el.tags?.['addr:city']].filter(Boolean).join(', '), lat: el.lat ?? el.center?.lat, lon: el.lon ?? el.center?.lon, source: 'overpass' }))
+    .filter((r) => r.title && Number.isFinite(r.lat) && Number.isFinite(r.lon));
+}
+
+/** Daha önce gidilen yerler (navigasyon ekranının "son gidilenler" kaydı) - eşleşirse listeye eklenir. */
+function searchRecents(query) {
+  try {
+    const q = norm(query);
+    return JSON.parse(localStorage.getItem('sda.nav.recents') || '[]')
+      .filter((r) => norm(`${r.title} ${r.subtitle}`).includes(q))
+      .map((r) => ({ title: r.title, subtitle: r.subtitle, lat: r.lat, lon: r.lon, source: 'recent' }));
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Metne uyan yer/adres önerileri. İki kaynak PARALEL sorgulanır (Photon + Nominatim), birleştirilir,
  * tekrarlar atılır ve sonuçlar (1) yazılan metne uyuma, (2) bulunduğun konuma yakınlığa göre sıralanır.
@@ -85,9 +110,9 @@ export async function searchAddress(query, limit = 5, nearOverride = null) {
   const pos = getLastPosition();
   const near = nearOverride ?? (pos ? { lat: pos.latitude, lon: pos.longitude } : null);
 
-  const settled = await Promise.allSettled([searchPhoton(trimmed, limit, near), searchNominatim(trimmed, limit, near)]);
-  const all = settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
-  if (settled.every((r) => r.status === 'rejected')) logWarn('forward-geocode', `Adres araması başarısız: "${trimmed}"`, settled[0].reason);
+  const settled = await Promise.allSettled([searchPhoton(trimmed, limit, near), searchNominatim(trimmed, limit, near), searchOverpassNamed(trimmed, near)]);
+  const all = [...searchRecents(trimmed), ...settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : []))];
+  if (settled.slice(0, 2).every((r) => r.status === 'rejected')) logWarn('forward-geocode', `Adres araması başarısız: "${trimmed}"`, settled[0].reason);
 
   const q = norm(trimmed);
   const tokens = q.split(/\s+/).filter(Boolean);
@@ -106,7 +131,7 @@ export async function searchAddress(query, limit = 5, nearOverride = null) {
     else if (tokens.length && tokens.every((t) => full.includes(t))) rel = 2;
     else if (tokens.some((t) => full.includes(t))) rel = 1;
     const distanceKm = near ? haversineDistanceKm(near.lat, near.lon, r.lat, r.lon) : null;
-    const score = rel * 100 - (distanceKm === null ? 0 : Math.min(distanceKm, 800) / 6);
+    const score = rel * 100 - (distanceKm === null ? 0 : Math.min(distanceKm, 800) / 6) + (r.source === 'recent' ? 25 : 0);
     scored.push({ score, item: { label: [r.title, r.subtitle].filter(Boolean).join(', '), title: r.title, subtitle: r.subtitle, lat: r.lat, lon: r.lon, distanceKm } });
   }
   return scored.sort((a, b) => b.score - a.score).slice(0, limit).map((x) => x.item);

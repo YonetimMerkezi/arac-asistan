@@ -367,6 +367,43 @@ export async function discoverSupportedPids() {
 /** @type {boolean} PID komutlarına yanıt sayısı eklensin mi (hızlı mod). */
 let useResponseCount = true;
 
+let pairBatchOk = true;
+let pairMisses = 0;
+
+/**
+ * İki PID'i TEK istekte okur ("01 0C 0D"): devir+hız yanıtı 7 byte, tek CAN karesine sığar. Adaptör/araç
+ * desteklemiyorsa (3 ardışık eksik yanıt) kalıcı olarak kapanır ve çağıran tek tek okumaya döner.
+ * @param {string} pidA
+ * @param {string} pidB
+ * @returns {Promise<{a: {name:string,unit:string,value:number}, b: {name:string,unit:string,value:number}}|null>}
+ */
+export async function queryPidPair(pidA, pidB) {
+  const defA = PID_DEFINITIONS[pidA];
+  const defB = PID_DEFINITIONS[pidB];
+  if (!pairBatchOk || !defA || !defB) return null;
+  const response = await sendCommand(`01${pidA}${pidB}`);
+  if (classifyResponse(response) === 'ecu-error') { noteEcuError(); return null; }
+  const tokens = String(response ?? '').toUpperCase().split(/\s+/).filter((t) => /^[0-9A-F]{2}$/.test(t));
+  const ia = tokens.findIndex((t, i) => t === '41' && tokens[i + 1] === pidA);
+  const ib = tokens.findIndex((t, i) => i >= (ia === -1 ? 0 : ia + 2 + defA.expectedBytes) && t === '41' && tokens[i + 1] === pidB);
+  const bytesA = ia === -1 ? null : tokens.slice(ia + 2, ia + 2 + defA.expectedBytes).map((h) => parseInt(h, 16));
+  const bytesB = ib === -1 ? null : tokens.slice(ib + 2, ib + 2 + defB.expectedBytes).map((h) => parseInt(h, 16));
+  if (!bytesA || !bytesB || bytesA.length < defA.expectedBytes || bytesB.length < defB.expectedBytes) {
+    pairMisses += 1;
+    if (pairMisses >= 3) {
+      pairBatchOk = false;
+      logWarn('elm327', 'Çoklu PID isteği desteklenmiyor; tek tek okunacak');
+    }
+    return null;
+  }
+  pairMisses = 0;
+  noteEcuOk();
+  return {
+    a: { name: defA.name, unit: defA.unit, value: defA.decode(bytesA) },
+    b: { name: defB.name, unit: defB.unit, value: defB.decode(bytesB) },
+  };
+}
+
 export async function queryPid(pidHex) {
   const definition = PID_DEFINITIONS[pidHex];
   if (!definition) {

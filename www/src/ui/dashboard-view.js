@@ -24,7 +24,7 @@ import { mountClockWeatherCard, unmountClockWeatherCard, refreshWeatherNow } fro
 import { registerRefreshHandler } from '../core/refresh-registry.js';
 import { renderEditModePanel } from './dashboard-edit-panel.js';
 import { iconMarkup } from './icons.js';
-import { queryPid } from '../obd/elm327.js';
+import { queryPid, queryPidPair } from '../obd/elm327.js';
 import { estimateLitersPerHour, estimateLitersPer100Km } from '../fuel/instant-consumption.js';
 import { getWidgetDefinition } from '../obd/widget-registry.js';
 import { getState as getBluetoothState, onStateChange, tryAutoConnect, scanAndConnectElm } from '../bluetooth/bluetooth-manager.js';
@@ -458,6 +458,7 @@ async function startPolling() {
 
     if (slowPick) slowTried.add(slowPick.pid);
 
+    const pairSkip = new Set();
     for (const instance of buildPassOrder(config.widgets)) {
       if (!alive() || editMode) break;
       const def = getWidgetDefinition(instance.pid);
@@ -477,11 +478,25 @@ async function startPolling() {
           continue;
         }
 
+        // Devir + hız: ikisi de panelde varsa TEK istekte okunur (yarı sürede iki değer).
+        if (HOT_PIDS.has(def.pid)) {
+          if (pairSkip.has(def.pid)) { pairSkip.delete(def.pid); continue; }
+          const partner = def.pid === '0C' ? '0D' : '0C';
+          if (config.widgets.some((w) => w.pid === partner)) {
+            const pair = await queryPidPair('0C', '0D');
+            if (pair) {
+              applyPidResult('0C', pair.a);
+              applyPidResult('0D', pair.b);
+              pairSkip.add(partner);
+              successes += 2;
+              continue;
+            }
+          }
+        }
+
         const result = await queryPid(def.pid);
         if (result) {
-          setLivePidValue(def.pid, result.value, result.unit);
-          const display = convertForDisplay(def, result.value);
-          pushGaugeValue(def.pid, display.value, display.unit);
+          applyPidResult(def.pid, result);
           successes += 1;
         }
       } catch (error) {
@@ -492,6 +507,15 @@ async function startPolling() {
     // Hiç değer gelmediyse (kontak kapalı / araç yanıtsız) adaptörü boşuna yormadan yavaşla.
     await sleep(successes === 0 ? 1500 : POLL_INTERVAL_MS);
   }
+}
+
+/** Okunan ham değeri canlı depoya yazar ve göstergeyi (kullanıcının birim tercihine çevirerek) günceller. */
+function applyPidResult(pid, result) {
+  const def = getWidgetDefinition(pid);
+  if (!def) return;
+  setLivePidValue(pid, result.value, result.unit);
+  const display = convertForDisplay(def, result.value);
+  pushGaugeValue(pid, display.value, display.unit);
 }
 
 /**

@@ -89,6 +89,14 @@ export async function ensureGpsTracking() {
       return false;
     }
 
+    // Anında konum: tam GPS kilidini beklemeden, önbellekteki/ağ tabanlı son konumu hemen al (haritanın
+    // açılışta "Konum alınıyor…"da beklemesini önler). Daha sonra gelen hassas konumlar bunun üzerine yazar.
+    if (!lastPosition) {
+      Geolocation.getCurrentPosition({ enableHighAccuracy: false, maximumAge: 120000, timeout: 4000 })
+        .then((position) => { if (!lastPosition && position) handlePosition(position); })
+        .catch(() => { /* kilit gelince watchPosition devralır */ });
+    }
+
     watchId = await Geolocation.watchPosition(
       // Capacitor Android'de `timeout` watch için GÜNCELLEME ARALIĞI, `minimumUpdateInterval` ise en sık
       // aralıktır; varsayılanları (10 sn / 5 sn) konumu 5-10 sn'de bir verir: 125 km/s'te araç 170+ m
@@ -123,6 +131,23 @@ export function onPosition(callback) {
     queueMicrotask(() => callback(lastPosition));
   }
   return () => listeners.delete(callback);
+}
+
+const LAST_FIX_KEY = 'sda.lastfix';
+let lastStoredAt = 0;
+
+/**
+ * Önceki oturumdan kalan son konum (harita açılışta hemen oraya açılsın diye). GÜNCEL DEĞİLDİR; rota başlangıcı
+ * gibi doğruluk gerektiren yerlerde kullanılmamalı.
+ * @returns {{lat:number, lon:number, at:number}|null}
+ */
+export function getStoredPosition() {
+  try {
+    const v = JSON.parse(localStorage.getItem(LAST_FIX_KEY) || 'null');
+    return v && Number.isFinite(v.lat) && Number.isFinite(v.lon) ? v : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -167,6 +192,11 @@ function handlePosition(position) {
   const obdSpeed = getLivePidValue('0D');
   if (obdSpeed && Number.isFinite(obdSpeed.value) && obdSpeed.value >= 0) {
     speedKmh = obdSpeed.value;
+  }
+
+  if (now - lastStoredAt > 5000) {
+    lastStoredAt = now;
+    try { localStorage.setItem(LAST_FIX_KEY, JSON.stringify({ lat: latitude, lon: longitude, at: now })); } catch { /* önemsiz */ }
   }
 
   previousRawReading = { lat: latitude, lon: longitude, timestamp: now };
