@@ -42,7 +42,7 @@ const RASTER_STYLE = {
 const STYLE_TIMEOUT_MS = 9000;
 const OFF_ROUTE_METERS = 45;
 const OFF_ROUTE_HITS = 2;
-const REROUTE_COOLDOWN_MS = 5000;
+const REROUTE_COOLDOWN_MS = 3000;
 /** Araç rotaya bu kadar (m) yakınsa harita konumu rotaya yapıştırılır (Google tarzı). */
 const SNAP_METERS = 30;
 const ARRIVAL_METERS = 30;
@@ -771,8 +771,16 @@ function updateProgress(pos) {
     dist: best.dist,
     index: best.i,
   };
-  if (best.dist <= OFF_ROUTE_METERS) { S.progress = Math.max(S.progress, best.i); S.offHits = 0; }
-  else S.offHits += 1;
+  // Eşik GPS doğruluğuna göre (28-45 m): iyi sinyalde sapma çabuk anlaşılır, zayıf sinyalde gereksiz yeniden rota olmaz.
+  const threshold = Math.max(28, Math.min(OFF_ROUTE_METERS, (pos.accuracy || 15) * 1.2 + 12));
+  // Rotanın tersine/yan yöne gidiyorsak (yanlış dönüş) mesafe artmasını beklemeden sapma sayılır.
+  let diverging = false;
+  if ((pos.speedKmh || 0) > 8 && best.dist > 18 && S.headingKnown) {
+    const segBearing = bearingDeg(a[0], a[1], b[0], b[1]);
+    diverging = Math.abs(shortestDelta(S.heading, segBearing)) > 70;
+  }
+  if (best.dist <= threshold && !diverging) { S.progress = Math.max(S.progress, best.i); S.offHits = 0; }
+  else S.offHits += diverging && best.dist > threshold ? 2 : 1;
   return best.dist;
 }
 
@@ -956,8 +964,14 @@ async function reroute() {
   say('Rota yeniden hesaplanıyor.');
   const wasActive = S.navActive;
   try {
-    const from = S.lastPos;
-    const routes = await getDrivingRoute({ lat: from.latitude, lon: from.longitude }, { lat: S.dest.lat, lon: S.dest.lon }, { destinationLabel: S.dest.label, cache: false });
+    // Yanıt gelene kadar araç ilerler: rotayı ~2 sn ilerideki tahmini noktadan başlat.
+    const cur = S.lastPos;
+    const ahead = Math.min(60, ((cur.speedKmh || 0) / 3.6) * 2);
+    const rad = (S.heading * Math.PI) / 180;
+    const from = S.headingKnown && ahead > 5
+      ? { latitude: cur.latitude + (ahead * Math.cos(rad)) / 110540, longitude: cur.longitude + (ahead * Math.sin(rad)) / (111320 * Math.cos((cur.latitude * Math.PI) / 180)) }
+      : cur;
+    const routes = await getDrivingRoute({ lat: from.latitude, lon: from.longitude }, { lat: S.dest.lat, lon: S.dest.lon }, { destinationLabel: S.dest.label, cache: false, fast: true });
     if (routes?.length) {
       buildRouteData(routes[0]);
       updateRouteLine();

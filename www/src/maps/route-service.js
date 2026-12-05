@@ -25,8 +25,32 @@ let osrmEndpoint = BACKUP_OSRM_ENDPOINT;
  * @param {string} suffix - "{lon},{lat};{lon},{lat}?..." kısmı.
  * @returns {Promise<any|null>}
  */
-async function fetchRouteJson(suffix) {
+async function fetchRouteJson(suffix, { race = false } = {}) {
   const endpoints = [...new Set([osrmEndpoint, BACKUP_OSRM_ENDPOINT, DEFAULT_OSRM_ENDPOINT])];
+  if (race) {
+    // Acil durum (yeniden rota): tüm sunucuları AYNI ANDA sorgula, ilk başarılı yanıt kazanır; yavaş/ölü sunucu beklenmez.
+    const controllers = endpoints.map(() => new AbortController());
+    const attempts = endpoints.map(async (endpoint, i) => {
+      const timer = setTimeout(() => controllers[i].abort(), 6000);
+      try {
+        const response = await fetch(`${endpoint}/${suffix}`, { signal: controllers[i].signal });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = await response.json();
+        if (!data?.routes?.length) throw new Error('rota yok');
+        return data;
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+    try {
+      const data = await Promise.any(attempts);
+      controllers.forEach((c) => c.abort());
+      return data;
+    } catch (error) {
+      logWarn('route-service', 'Hızlı rota isteği hiçbir sunucudan alınamadı', error);
+      return null;
+    }
+  }
   for (const endpoint of endpoints) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), ROUTE_TIMEOUT_MS);
@@ -103,7 +127,7 @@ export async function getMultiPointRoute(waypoints) {
 export async function getDrivingRoute(from, to, options = {}) {
   try {
     const data = await fetchRouteJson(`${from.lon},${from.lat};${to.lon},${to.lat}`
-      + '?overview=full&geometries=geojson&alternatives=true&steps=true');
+      + `?overview=full&geometries=geojson&alternatives=${options.fast ? 'false' : 'true'}&steps=true`, { race: options.fast === true });
     const routes = data?.routes ?? [];
     if (routes.length === 0) return null;
 
