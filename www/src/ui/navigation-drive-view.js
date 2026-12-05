@@ -18,6 +18,7 @@
 
 import maplibregl from 'maplibre-gl';
 import { searchAddress } from '../maps/forward-geocode.js';
+import { hasGooglePlaces } from '../maps/google-places.js';
 import { findNearbyPlaces } from '../maps/poi-search.js';
 import { getDrivingRoute } from '../maps/route-service.js';
 import { onPosition, getLastPosition, getStoredPosition } from '../core/gps-tracker.js';
@@ -1198,7 +1199,7 @@ function search(query) {
     } catch (error) {
       logWarn('navigation', 'Adres araması başarısız', error);
     }
-  }, 280);
+  }, hasGooglePlaces() ? 650 : 280);
 }
 
 async function goFavorite(id) {

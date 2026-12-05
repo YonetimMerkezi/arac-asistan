@@ -28,9 +28,41 @@ export function setGooglePlacesKey(key) {
 
 export const hasGooglePlaces = () => getGooglePlacesKey().length > 10;
 
+/**
+ * Aylık güvenlik sınırı: Google, Text Search ve Nearby Search için her biri ayda 5.000 isteği ücretsiz tutar
+ * (sonrası 1.000 istek başına yaklaşık 32 $). Uygulama TOPLAM 4.500 istekte durur; böylece ücretsiz sınır aşılmaz.
+ */
+const MONTHLY_LIMIT = 4500;
+const USAGE_KEY = 'sda.googlePlacesUsage';
+const cache = new Map();
+
+function readUsage() {
+  const month = new Date().toISOString().slice(0, 7);
+  try {
+    const v = JSON.parse(localStorage.getItem(USAGE_KEY) || 'null');
+    if (v && v.month === month) return v;
+  } catch { /* bozuk kayıt */ }
+  return { month, n: 0 };
+}
+
+/** Bu ay yapılan istek sayısı (Ayarlar'da gösterilir). */
+export const getGoogleUsage = () => readUsage().n;
+export const GOOGLE_MONTHLY_LIMIT = MONTHLY_LIMIT;
+
+function countRequest() {
+  const u = readUsage();
+  if (u.n >= MONTHLY_LIMIT) return false;
+  u.n += 1;
+  try { localStorage.setItem(USAGE_KEY, JSON.stringify(u)); } catch { /* önemsiz */ }
+  return true;
+}
+
 const FIELDS = 'places.id,places.displayName,places.formattedAddress,places.shortFormattedAddress,places.location,places.primaryTypeDisplayName';
 
 async function post(path, body, ms = 6000) {
+  const ck = path + JSON.stringify(body);
+  if (cache.has(ck)) return cache.get(ck); // aynı sorgu tekrar ücretlendirilmesin
+  if (!countRequest()) throw new Error('Aylık Google istek sınırına ulaşıldı (ücret çıkmaması için durduruldu)');
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
   try {
@@ -45,7 +77,9 @@ async function post(path, body, ms = 6000) {
       try { detail = (await response.json())?.error?.message ?? ''; } catch { /* gövde yok */ }
       throw new Error(`HTTP ${response.status} ${detail}`.trim());
     }
-    return await response.json();
+    const json = await response.json();
+    cache.set(ck, json);
+    return json;
   } finally {
     clearTimeout(timer);
   }
@@ -64,7 +98,7 @@ const toItem = (p) => ({
  * @returns {Promise<{id:string|null,title:string,subtitle:string,lat:number,lon:number}[]>}
  */
 export async function googleTextSearch(query, near, limit = 8) {
-  if (!hasGooglePlaces()) return [];
+  if (!hasGooglePlaces() || String(query).trim().length < 4) return [];
   try {
     const body = { textQuery: query, languageCode: 'tr', regionCode: 'TR', pageSize: limit };
     if (near) body.locationBias = { circle: { center: { latitude: near.lat, longitude: near.lon }, radius: 30000 } };

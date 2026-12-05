@@ -31,7 +31,7 @@ import { refreshCorridors } from '../maps/average-speed-corridor.js';
 import { getEcuStatus, onEcuStatusChange } from '../obd/ecu-connection-store.js';
 import { openDiagnosticsLogModal } from './diagnostics-log-view.js';
 import { logWarn } from '../core/logger.js';
-import { getGooglePlacesKey, setGooglePlacesKey, hasGooglePlaces } from '../maps/google-places.js';
+import { getGooglePlacesKey, setGooglePlacesKey, hasGooglePlaces, getGoogleUsage, GOOGLE_MONTHLY_LIMIT } from '../maps/google-places.js';
 import { sectionMarkup, groupMarkup, rowMarkup, switchMarkup, segMarkup, setSwitch, bindSwitchRows } from './settings-ui.js';
 
 /**
@@ -41,7 +41,7 @@ function bindGoogleKey(container) {
   const input = container.querySelector('[data-google-key-input]');
   const status = container.querySelector('[data-google-key-status]');
   if (!input) return;
-  const show = () => { if (status) status.textContent = hasGooglePlaces() ? 'Google araması açık.' : 'Anahtar girilmedi; yalnızca OpenStreetMap kaynakları kullanılıyor.'; };
+  const show = () => { if (status) status.textContent = hasGooglePlaces() ? `Google araması açık. Bu ay ${getGoogleUsage()} / ${GOOGLE_MONTHLY_LIMIT} istek (ücretsiz sınırın altında kalmak için burada durur).` : 'Anahtar girilmedi; yalnızca OpenStreetMap kaynakları kullanılıyor.'; };
   input.value = getGooglePlacesKey();
   show();
   input.addEventListener('change', () => { setGooglePlacesKey(input.value); show(); });
