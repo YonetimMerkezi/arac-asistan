@@ -129,8 +129,10 @@ export async function getMultiPointRoute(waypoints) {
 export async function getDrivingRoute(from, to, options = {}) {
   try {
     const runOsrm = async () => {
-      const data = await fetchRouteJson(`${from.lon},${from.lat};${to.lon},${to.lat}`
-        + `?overview=full&geometries=geojson&alternatives=${options.fast ? 'false' : 'true'}&steps=true`, { race: options.fast === true });
+      const via = options.via ?? [];
+      const coords = [from, ...via, to].map((p) => `${p.lon},${p.lat}`).join(';');
+      const data = await fetchRouteJson(`${coords}`
+        + `?overview=full&geometries=geojson&alternatives=${options.fast || via.length ? 'false' : 'true'}&steps=true`, { race: options.fast === true });
       const routes = data?.routes ?? [];
       return routes.length ? routes.map(parseRoute) : null;
     };
@@ -140,7 +142,7 @@ export async function getDrivingRoute(from, to, options = {}) {
     let parsedRoutes = null;
     if (hasTomTom()) {
       // TomTom (trafik, hız limiti, şerit, yol adı) tercih edilir; hızlı yeniden rotada en çok 3,5 sn beklenir, sonra OSRM'e düşülür.
-      const tt = tomtomRoutes(from, to, { alternatives: options.fast !== true });
+      const tt = tomtomRoutes(from, to, { alternatives: options.fast !== true, via: options.via ?? [], optimize: options.optimize === true });
       parsedRoutes = options.fast
         ? await Promise.race([tt, new Promise((resolve) => setTimeout(() => resolve(null), 3500))])
         : await tt;
@@ -165,10 +167,11 @@ export async function getDrivingRoute(from, to, options = {}) {
  * @returns {RouteResult}
  */
 function parseRoute(osrmRoute) {
-  const steps = (osrmRoute.legs ?? [])
-    .flatMap((leg) => leg.steps ?? [])
-    .map((step) => ({
-      instruction: translateManeuver(step.maneuver),
+  const legs = osrmRoute.legs ?? [];
+  const steps = legs
+    .flatMap((leg, li) => (leg.steps ?? []).map((step) => ({ step, mid: li < legs.length - 1 && step.maneuver.type === 'arrive' })))
+    .map(({ step, mid }) => ({
+      instruction: mid ? 'Durağa ulaştınız' : translateManeuver(step.maneuver),
       distanceMeters: step.distance,
       name: step.name || '',
       exit: step.maneuver.exit ?? null,

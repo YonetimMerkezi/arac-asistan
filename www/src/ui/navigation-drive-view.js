@@ -113,6 +113,7 @@ const S = {
   signAt: 0,
   cameraMarkers: [],
   pendingFavorite: null,
+  stops: [],
   searchTimer: null,
   searchSeq: 0,
   posOff: null,
@@ -237,6 +238,7 @@ function ensureLayout() {
     <div id="ndv-fav-row"></div>
     <div id="ndv-set-favorites"><button data-set-favorite="home" type="button">⌂ Evi Ayarla</button><button data-set-favorite="work" type="button">▣ İşi Ayarla</button></div>
     <div id="ndv-summary"><div class="ndv-summary-main"><b>➤</b><div><strong id="ndv-sum-label">--</strong><small>Hedef</small></div></div><div><strong id="ndv-sum-dist">--</strong><small>Mesafe</small></div><div><strong id="ndv-sum-dur">--</strong><small>Süre</small></div></div>
+    <div id="ndv-stops" style="display:none"></div>
     <div id="ndv-alts"></div>
     <div id="ndv-action-row"><button id="ndv-start-btn" type="button">➤ Başlat</button><button id="ndv-google-btn" type="button">Google Haritalar</button><button id="ndv-cancel-btn" type="button">İptal</button></div>
     <p id="ndv-msg">Navigasyon hazır.</p>
@@ -324,6 +326,14 @@ function injectCss() {
 #ndv-shortcuts button{flex:1;padding:9px 4px;border:1px solid var(--sda-hairline,rgba(255,255,255,.1));border-radius:11px;background:var(--sda-bg-elevated,#191e27);color:inherit;font-size:11px;font-weight:700}
 #ndv-shortcuts button span{display:block}
 #ndv-set-favorites button{flex:1;padding:8px 6px;border:1px solid var(--sda-hairline,rgba(255,255,255,.1));border-radius:11px;background:var(--sda-bg-elevated,#191e27);color:var(--sda-text-muted,#aab1be);font-size:10px;font-weight:700}
+#ndv-stops{flex:0 0 auto;padding:8px 10px;border:1px solid var(--sda-hairline,rgba(255,255,255,.1));border-radius:13px;background:var(--sda-bg-elevated,#191e27)}
+#ndv-stops .st-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;font-size:11px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;color:var(--sda-text-muted,#8992a3)}
+#ndv-stops .st-head button{padding:6px 10px;border:0;border-radius:10px;background:#FF8A3D;color:#1b1206;font-size:11px;font-weight:800}
+#ndv-stops .st-row{display:flex;align-items:center;gap:6px;padding:5px 0;border-top:1px solid var(--sda-hairline,rgba(255,255,255,.08));font-size:13px}
+#ndv-stops .st-row b{flex:0 0 22px;height:22px;border-radius:50%;background:#FF8A3D;color:#1b1206;display:flex;align-items:center;justify-content:center;font-size:12px}
+#ndv-stops .st-row span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#ndv-stops .st-row button{flex:0 0 34px;height:30px;border:0;border-radius:8px;background:#2b3442;color:#fff;font-size:14px}
+#ndv-suggestions .ndv-add{flex:0 0 auto;padding:6px 10px;margin:-6px -6px -6px 0;font-size:12px;font-weight:800;color:#FF8A3D}
 #ndv-summary{display:none;align-items:center;gap:10px;min-width:0;flex:0 0 auto;padding:9px 10px;border:1px solid var(--sda-hairline,rgba(255,255,255,.1));border-radius:13px;background:var(--sda-bg-elevated,#191e27)}
 .ndv-summary-main{display:flex;align-items:center;gap:8px;flex:1;min-width:0}
 .ndv-summary-main>div{min-width:0}
@@ -728,11 +738,12 @@ function showFuelCard(st, price, resolvedBrand = '') {
   const row = (label, v) => `<div style="flex:1;text-align:center;background:#1b212c;border-radius:9px;padding:6px 2px"><small>${label}</small><div style="font-size:15px;font-weight:900">${fmtPrice(v)}</div></div>`;
   card.innerHTML = `<b style="font-size:14px">${escapeHtml(name)}</b><small>${escapeHtml([brand, st.distanceKm != null ? formatKm(st.distanceKm) : ''].filter(Boolean).join(' · '))}</small>
     ${price ? `<div class="ndv-pin-row">${row('Benzin', price.benzin)}${row('Motorin', price.motorin)}${row('LPG', resolveLpgPrice(price.dagitici, price.lpg, (getFuelStationCache().prices?.length ? getFuelStationCache().prices : S.fuelData?.prices) ?? []).price)}</div><small>Fiyat, markanın il/ilçe liste fiyatıdır${price.tarih ? ` · ${escapeHtml(price.tarih)}` : ''}; istasyonda küçük fark olabilir.</small>` : '<small>Bu istasyon için fiyat bulunamadı.</small>'}
-    <div class="ndv-pin-row"><button class="go" data-pin="route" type="button">Rota</button><button data-pin="detail" type="button">Detay</button><button data-pin="fav" type="button">★ Favori</button><button class="x" data-pin="close" type="button" aria-label="Kapat">×</button></div>`;
+    <div class="ndv-pin-row"><button class="go" data-pin="route" type="button">Rota</button><button data-pin="stop" type="button">＋ Durak</button><button data-pin="detail" type="button">Detay</button><button data-pin="fav" type="button">★ Favori</button><button class="x" data-pin="close" type="button" aria-label="Kapat">×</button></div>`;
   show('ndv-pin-card', 'flex');
   card.onclick = async (e) => {
     const action = e.target?.dataset?.pin;
     if (action === 'close') closePin();
+    else if (action === 'stop') { addStop({ lat: st.lat, lon: st.lon, title: name }); closePin(); }
     else if (action === 'detail') { const c = fuelContext(); openStationModal({ poi: st, prices: c.prices, location: c.location, onSaved: () => { if (S.fuelOn) renderFuelMarkers(); closePin(); } }); }
     else if (action === 'route') { closePin(); await routeTo({ lat: st.lat, lon: st.lon, label: name }); }
     else if (action === 'fav') { await setFavoriteLocation({ id: `fav-${Date.now()}`, label: name, lat: st.lat, lon: st.lon }); msg(`${name} favorilere eklendi.`); closePin(); }
@@ -759,7 +770,7 @@ async function dropPin(lat, lon, knownName = '') {
   if (!card) return;
   const seq = (S.pinSeq = (S.pinSeq || 0) + 1);
   card.innerHTML = `<input id="ndv-pin-name" type="text" value="${escapeHtml(knownName || 'Seçilen nokta')}" aria-label="Yer adı"><small id="ndv-pin-addr">Adres aranıyor…</small>
-    <div class="ndv-pin-row"><button class="go" data-pin="route" type="button">Rota</button><button data-pin="fav" type="button">★ Favori</button><button data-pin="home" type="button">⌂ Ev</button><button data-pin="work" type="button">▣ İş</button><button class="x" data-pin="close" type="button" aria-label="Kapat">×</button></div>`;
+    <div class="ndv-pin-row"><button class="go" data-pin="route" type="button">Rota</button><button data-pin="stop" type="button">＋ Durak</button><button data-pin="fav" type="button">★ Favori</button><button data-pin="home" type="button">⌂ Ev</button><button data-pin="work" type="button">▣ İş</button><button class="x" data-pin="close" type="button" aria-label="Kapat">×</button></div>`;
   show('ndv-pin-card', 'flex');
   card.onclick = async (e) => {
     const action = e.target?.dataset?.pin;
@@ -767,6 +778,7 @@ async function dropPin(lat, lon, knownName = '') {
     const name = el('ndv-pin-name')?.value.trim() || 'Seçilen nokta';
     if (action === 'close') { closePin(); return; }
     if (action === 'route') { closePin(); await routeTo({ lat, lon, label: name }); return; }
+    if (action === 'stop') { addStop({ lat, lon, title: name }); closePin(); return; }
     const id = action === 'fav' ? `fav-${Date.now()}` : action;
     const label = action === 'home' ? 'Ev' : action === 'work' ? 'İş' : name;
     await setFavoriteLocation({ id, label, lat, lon });
@@ -1203,14 +1215,73 @@ function checkArrival(pos) {
   return haversineM(pos.latitude, pos.longitude, S.dest.lat, S.dest.lon) < ARRIVAL_METERS;
 }
 
-async function routeTo(dest) {
+/* ------------------------------------------------ duraklar (ara noktalar) */
+
+function renderStops() {
+  const box = el('ndv-stops');
+  if (!box) return;
+  if (!S.stops.length) { box.style.display = 'none'; box.innerHTML = ''; return; }
+  box.style.display = 'block';
+  box.innerHTML = `<div class="st-head"><span>Duraklar (${S.stops.length})</span>${S.stops.length > 1 ? '<button type="button" data-st="opt">⇅ En iyi sıra</button>' : ''}</div>`
+    + S.stops.map((st, i) => `<div class="st-row"><b>${i + 1}</b><span>${escapeHtml(st.label)}</span><button type="button" data-st="up" data-i="${i}"${i === 0 ? ' disabled' : ''}>↑</button><button type="button" data-st="down" data-i="${i}"${i === S.stops.length - 1 ? ' disabled' : ''}>↓</button><button type="button" data-st="del" data-i="${i}">✕</button></div>`).join('');
+  box.onclick = async (e) => {
+    const act = e.target?.dataset?.st;
+    if (!act) return;
+    const i = Number(e.target.dataset.i);
+    if (act === 'up' && i > 0) [S.stops[i - 1], S.stops[i]] = [S.stops[i], S.stops[i - 1]];
+    else if (act === 'down' && i < S.stops.length - 1) [S.stops[i + 1], S.stops[i]] = [S.stops[i], S.stops[i + 1]];
+    else if (act === 'del') S.stops.splice(i, 1);
+    else if (act === 'opt') { await optimizeStops(); return; }
+    renderStops();
+    if (S.dest) void routeTo(S.dest);
+  };
+}
+
+/** Durak ekler; hedef belliyse rota yeni duraklarla hemen yeniden hesaplanır. */
+function addStop(item) {
+  if (!item || !Number.isFinite(item.lat)) return;
+  const label = item.title || String(item.label || '').split(',')[0] || 'Durak';
+  if (S.stops.some((s) => Math.abs(s.lat - item.lat) < 0.0003 && Math.abs(s.lon - item.lon) < 0.0003)) { banner('Bu durak zaten ekli.', 2000); return; }
+  if (S.stops.length >= 8) { banner('En fazla 8 durak eklenebilir.', 3000); return; }
+  S.stops.push({ lat: item.lat, lon: item.lon, label });
+  renderStops();
+  show('ndv-suggestions', 'none');
+  if (S.dest) { banner(`"${label}" durak olarak eklendi. Rota yenileniyor…`, 2500); void routeTo(S.dest); }
+  else banner(`"${label}" durak olarak eklendi. Şimdi varış noktasını seç.`, 4000);
+}
+
+/** Durak sırasını düzenler: TomTom anahtarı varsa servis en iyi sırayı bulur, yoksa en yakın komşu yöntemiyle. */
+async function optimizeStops() {
+  if (!S.dest || S.stops.length < 2) return;
+  if (!hasTomTom()) {
+    const from = S.lastPos || getLastPosition();
+    let cur = { lat: from.latitude, lon: from.longitude };
+    const left = [...S.stops];
+    const ordered = [];
+    while (left.length) {
+      let bi = 0;
+      left.forEach((p, i) => { if (haversineM(cur.lat, cur.lon, p.lat, p.lon) < haversineM(cur.lat, cur.lon, left[bi].lat, left[bi].lon)) bi = i; });
+      cur = left[bi];
+      ordered.push(left.splice(bi, 1)[0]);
+    }
+    S.stops = ordered;
+    renderStops();
+    await routeTo(S.dest);
+    banner('Duraklar en yakından en uzağa sıralandı.', 3000);
+    return;
+  }
+  await routeTo(S.dest, { optimize: true });
+}
+
+async function routeTo(dest, { optimize = false } = {}) {
   const from = S.lastPos || getLastPosition();
   if (!from) { msg('Konum henüz alınamadı.'); return; }
   S.pendingFavorite = null;
   msg('Rota hesaplanıyor…');
   try {
-    const routes = await getDrivingRoute({ lat: from.latitude, lon: from.longitude }, { lat: dest.lat, lon: dest.lon }, { destinationLabel: dest.label });
+    const routes = await getDrivingRoute({ lat: from.latitude, lon: from.longitude }, { lat: dest.lat, lon: dest.lon }, { destinationLabel: dest.label, via: S.stops, optimize });
     if (!routes?.length) { msg('Rota bulunamadı. İnternet bağlantınızı kontrol edin.'); return; }
+    if (routes.optimizedOrder?.length === S.stops.length) { S.stops = routes.optimizedOrder.map((i) => S.stops[i]); renderStops(); banner('Duraklar en iyi sıraya göre düzenlendi.', 3000); }
     S.dest = dest;
     S.alts = routes.slice(0, 3);
     S.altIdx = 0;
@@ -1252,9 +1323,9 @@ function applyRouteChoice(index) {
     type: 'FeatureCollection',
     features: S.alts.filter((_, i) => i !== index).map((r) => lineData(r.coordinates)),
   });
-  setText('ndv-sum-label', S.dest?.label ?? '');
+  setText('ndv-sum-label', `${S.dest?.label ?? ''}${S.stops.length ? ` (+${S.stops.length} durak)` : ''}`);
   setText('ndv-sum-dist', formatDistKm(best.distanceKm));
-  setText('ndv-sum-dur', `${Math.max(1, Math.round(best.durationMinutes))} dk${best.trafficDelayMin >= 2 ? ` · trafik +${Math.round(best.trafficDelayMin)} dk` : ''}`);
+  setText('ndv-sum-dur', `${Math.max(1, Math.round(best.durationMinutes))} dk${best.trafficDelayMin >= 2 ? ` · trafik +${Math.round(best.trafficDelayMin)} dk` : ''} · ${best.source === 'tomtom' ? 'TomTom' : 'OSM'}`);
   setText('ndv-stat-dist', best.distanceKm.toFixed(best.distanceKm < 10 ? 1 : 0));
   setText('ndv-stat-eta', formatEta(best.durationMinutes));
   renderAlternatives();
@@ -1344,7 +1415,7 @@ async function reroute() {
       const from = S.headingKnown && ahead > 5
         ? { latitude: cur.latitude + (ahead * Math.cos(rad)) / 110540, longitude: cur.longitude + (ahead * Math.sin(rad)) / (111320 * Math.cos((cur.latitude * Math.PI) / 180)) }
         : cur;
-      routes = await getDrivingRoute({ lat: from.latitude, lon: from.longitude }, { lat: S.dest.lat, lon: S.dest.lon }, { destinationLabel: S.dest.label, cache: false, fast: true });
+      routes = await getDrivingRoute({ lat: from.latitude, lon: from.longitude }, { lat: S.dest.lat, lon: S.dest.lon }, { destinationLabel: S.dest.label, cache: false, fast: true, via: S.stops });
       if (!routes?.length && attempt < 2) await new Promise((r) => setTimeout(r, 800));
     }
     if (routes?.length) {
@@ -1409,6 +1480,8 @@ function cancelRoute() {
   S.map?.getSource('alt-routes')?.setData({ type: 'FeatureCollection', features: [] });
   renderAlternatives();
   S.dest = null;
+  S.stops = [];
+  renderStops();
   S.route = null;
   S.coords = [];
   S.steps = [];
@@ -1466,6 +1539,12 @@ function onPositionUpdate(pos) {
   if (S.navActive && S.coords.length) {
     updateProgress(pos);
     updateRouteLineThrottled();
+    if (S.stops.length && haversineM(pos.latitude, pos.longitude, S.stops[0].lat, S.stops[0].lon) < 45) {
+      const reached = S.stops.shift();
+      renderStops();
+      banner(`Durağa ulaştınız: ${reached.label}`, 4000);
+      say(`Durağa ulaştınız. ${reached.label}.`, { interrupt: false });
+    }
     if (checkArrival(pos)) { updateHeading(pos); registerFix(pos); finishNavigation(true); return; }
     renderGuidance(pos);
     if (S.offHits >= OFF_ROUTE_HITS) void reroute();
@@ -1519,7 +1598,7 @@ function renderSuggestions(items, { chips = false, heading = '', googleQuery = '
   if (!box) return;
   const chipsHtml = chips ? `<div class="ndv-chips">${QUICK_CATEGORIES.map(([id, text]) => `<button type="button" class="ndv-chip" data-cat="${id}">${text}</button>`).join('')}</div>` : '';
   const head = heading ? `<div class="ndv-sug-head">${escapeHtml(heading)}</div>` : '';
-  const rows = items.map((x, i) => `<button type="button" class="ndv-sug" data-i="${i}"><span><b>${escapeHtml(x.title)}</b>${x.subtitle ? `<small>${escapeHtml(x.subtitle)}</small>` : ''}${sourceBadge(x)}</span>${x.distanceKm !== null && x.distanceKm !== undefined ? `<em>${formatKm(x.distanceKm)}</em>` : ''}${x.favId ? `<span class="ndv-del" data-del="${escapeHtml(x.favId)}" role="button" aria-label="Favoriyi sil">✕</span>` : ''}</button>`).join('');
+  const rows = items.map((x, i) => `<button type="button" class="ndv-sug" data-i="${i}"><span><b>${escapeHtml(x.title)}</b>${x.subtitle ? `<small>${escapeHtml(x.subtitle)}</small>` : ''}${sourceBadge(x)}</span>${x.distanceKm !== null && x.distanceKm !== undefined ? `<em>${formatKm(x.distanceKm)}</em>` : ''}${x.favId ? '' : '<span class="ndv-add" data-add="1" role="button" aria-label="Durak olarak ekle">＋ Durak</span>'}${x.favId ? `<span class="ndv-del" data-del="${escapeHtml(x.favId)}" role="button" aria-label="Favoriyi sil">✕</span>` : ''}</button>`).join('');
   const gmaps = googleQuery ? `<button type="button" class="ndv-sug ndv-gmaps"><span><b>Google Haritalar'da ara</b><small>"${escapeHtml(googleQuery)}" için Google'da arat, rotayı oradan aç</small></span></button>` : '';
   if (!chipsHtml && !rows && !gmaps) { show('ndv-suggestions', 'none'); return; }
   box.innerHTML = chipsHtml + head + rows + gmaps;
@@ -1530,6 +1609,7 @@ function renderSuggestions(items, { chips = false, heading = '', googleQuery = '
   show('ndv-suggestions', 'block');
   box.querySelectorAll('.ndv-sug[data-i]').forEach((button) => {
     button.onclick = (e) => {
+      if (e.target?.dataset?.add) { addStop(items[Number(button.dataset.i)]); return; }
       const del = e.target?.dataset?.del;
       if (del) { void removeFavoriteLocation(del).then(showIdleSuggestions); return; }
       void chooseDestination(items[Number(button.dataset.i)]);

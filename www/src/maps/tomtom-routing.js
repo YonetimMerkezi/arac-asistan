@@ -41,6 +41,9 @@ const MANEUVERS = {
   ROUNDABOUT_LEFT: 'Kavşağa girin',
   ROUNDABOUT_BACK: 'Kavşağa girin',
   TAKE_FERRY: 'Vapura binin',
+  WAYPOINT_REACHED: 'Durağa ulaştınız',
+  WAYPOINT_LEFT: 'Durağa ulaştınız',
+  WAYPOINT_RIGHT: 'Durağa ulaştınız',
 };
 
 function parseRoute(route) {
@@ -85,7 +88,7 @@ function parseRoute(route) {
  * @param {{alternatives?: boolean}} [options]
  * @returns {Promise<Array|null>} rota listesi (en hızlı önce) veya null
  */
-export async function tomtomRoutes(from, to, { alternatives = true } = {}) {
+export async function tomtomRoutes(from, to, { alternatives = true, via = [], optimize = false } = {}) {
   if (!hasTomTom() || !countRequest()) return null;
   const params = new URLSearchParams({
     key: getTomTomKey(),
@@ -94,11 +97,13 @@ export async function tomtomRoutes(from, to, { alternatives = true } = {}) {
     routeType: 'fastest',
     instructionsType: 'coded',
     language: 'tr-TR',
-    maxAlternatives: alternatives ? '2' : '0',
+    maxAlternatives: alternatives && !via.length ? '2' : '0',
     routeRepresentation: 'polyline',
   });
+  if (optimize && via.length > 1) params.set('computeBestOrder', 'true');
   ['speedLimit', 'lanes', 'traffic'].forEach((t) => params.append('sectionType', t));
-  const url = `https://api.tomtom.com/routing/1/calculateRoute/${from.lat.toFixed(6)},${from.lon.toFixed(6)}:${to.lat.toFixed(6)},${to.lon.toFixed(6)}/json?${params}`;
+  const pts = [from, ...via, to].map((p) => `${p.lat.toFixed(6)},${p.lon.toFixed(6)}`).join(':');
+  const url = `https://api.tomtom.com/routing/1/calculateRoute/${pts}/json?${params}`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
@@ -106,7 +111,12 @@ export async function tomtomRoutes(from, to, { alternatives = true } = {}) {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
     const routes = (data.routes ?? []).map(parseRoute).filter(Boolean);
-    return routes.length ? routes : null;
+    if (!routes.length) return null;
+    // Durak sırası optimize edildiyse: yeni sıradaki durakların, verilen listedeki indeksleri.
+    if (Array.isArray(data.optimizedWaypoints) && data.optimizedWaypoints.length) {
+      routes.optimizedOrder = [...data.optimizedWaypoints].sort((a, b) => a.optimizedIndex - b.optimizedIndex).map((w) => w.providedIndex);
+    }
+    return routes;
   } catch (error) {
     logWarn('tomtom-routing', 'TomTom rotası alınamadı; OSRM kullanılacak', error);
     return null;
