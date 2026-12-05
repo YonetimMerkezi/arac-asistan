@@ -682,11 +682,12 @@ function showFuelCard(st, price, resolvedBrand = '') {
   const row = (label, v) => `<div style="flex:1;text-align:center;background:#1b212c;border-radius:9px;padding:6px 2px"><small>${label}</small><div style="font-size:15px;font-weight:900">${fmtPrice(v)}</div></div>`;
   card.innerHTML = `<b style="font-size:14px">${escapeHtml(name)}</b><small>${escapeHtml([brand, st.distanceKm != null ? formatKm(st.distanceKm) : ''].filter(Boolean).join(' · '))}</small>
     ${price ? `<div class="ndv-pin-row">${row('Benzin', price.benzin)}${row('Motorin', price.motorin)}${row('LPG', resolveLpgPrice(price.dagitici, price.lpg, (getFuelStationCache().prices?.length ? getFuelStationCache().prices : S.fuelData?.prices) ?? []).price)}</div><small>Fiyat, markanın il/ilçe liste fiyatıdır${price.tarih ? ` · ${escapeHtml(price.tarih)}` : ''}; istasyonda küçük fark olabilir.</small>` : '<small>Bu istasyon için fiyat bulunamadı.</small>'}
-    <div class="ndv-pin-row"><button class="go" data-pin="route" type="button">Rota</button><button data-pin="fav" type="button">★ Favori</button><button class="x" data-pin="close" type="button" aria-label="Kapat">×</button></div>`;
+    <div class="ndv-pin-row"><button class="go" data-pin="route" type="button">Rota</button><button data-pin="detail" type="button">Detay</button><button data-pin="fav" type="button">★ Favori</button><button class="x" data-pin="close" type="button" aria-label="Kapat">×</button></div>`;
   show('ndv-pin-card', 'flex');
   card.onclick = async (e) => {
     const action = e.target?.dataset?.pin;
     if (action === 'close') closePin();
+    else if (action === 'detail') { const c = fuelContext(); openStationModal({ poi: st, prices: c.prices, location: c.location, onSaved: () => { if (S.fuelOn) renderFuelMarkers(); closePin(); } }); }
     else if (action === 'route') { closePin(); await routeTo({ lat: st.lat, lon: st.lon, label: name }); }
     else if (action === 'fav') { await setFavoriteLocation({ id: `fav-${Date.now()}`, label: name, lat: st.lat, lon: st.lon }); msg(`${name} favorilere eklendi.`); closePin(); }
   };
