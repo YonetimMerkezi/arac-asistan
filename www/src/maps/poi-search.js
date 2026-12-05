@@ -191,12 +191,13 @@ async function nominatimCategory(category, lat, lon, radiusMeters) {
 export async function findNearbyPlaces(category, lat, lon, radiusMeters = 8000) {
   if (!ALT_SOURCE_TERMS[category]) return [];
   const cap = (promise, ms) => Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve([]), ms))]);
+  const tag = (promise, source) => promise.then((rs) => rs.map((r) => ({ ...r, source })));
   const settled = await Promise.allSettled([
-    cap(findNearbyPoi(category, lat, lon, radiusMeters), 7000),
-    photonCategory(category, lat, lon),
-    nominatimCategory(category, lat, lon, radiusMeters),
-    hasTomTom() ? tomtomNearby(ALT_SOURCE_TERMS[category][1], lat, lon, radiusMeters).then((rs) => rs.map((r) => ({ id: r.id, name: r.title, brand: null, lat: r.lat, lon: r.lon }))) : Promise.resolve([]),
-    hasGooglePlaces() ? googleNearby(GOOGLE_TYPES[category], lat, lon, radiusMeters).then((rs) => rs.map((r) => ({ id: r.id, name: r.title, brand: null, lat: r.lat, lon: r.lon }))) : Promise.resolve([]),
+    tag(cap(findNearbyPoi(category, lat, lon, radiusMeters), 7000), 'overpass'),
+    tag(photonCategory(category, lat, lon), 'photon'),
+    tag(nominatimCategory(category, lat, lon, radiusMeters), 'nominatim'),
+    hasTomTom() ? tomtomNearby(ALT_SOURCE_TERMS[category][1], lat, lon, radiusMeters).then((rs) => rs.map((r) => ({ id: r.id, name: r.title, brand: null, lat: r.lat, lon: r.lon, source: 'tomtom' }))) : Promise.resolve([]),
+    hasGooglePlaces() ? googleNearby(GOOGLE_TYPES[category], lat, lon, radiusMeters).then((rs) => rs.map((r) => ({ id: r.id, name: r.title, brand: null, lat: r.lat, lon: r.lon, source: 'google' }))) : Promise.resolve([]),
   ]);
   const merged = [];
   for (const r of settled) {

@@ -319,6 +319,10 @@ function injectCss() {
 }
 #ndv-suggestions .ndv-sug b{display:block;font-size:13px}
 #ndv-suggestions .ndv-sug small{display:block;margin-top:2px;font-size:11px;color:var(--sda-text-muted,#8992a3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:62vw}
+#ndv-suggestions .ndv-src{display:inline-block;margin-top:3px;padding:1px 6px;border-radius:6px;font-style:normal;font-size:9.5px;font-weight:800;background:#2b3442;color:#c9d1de}
+#ndv-suggestions .ndv-src-google{background:#e8f0fe;color:#174ea6}
+#ndv-suggestions .ndv-src-tomtom{background:#fde7e7;color:#8a1c1c}
+#ndv-suggestions .ndv-src-recent{background:#e3f4e6;color:#1d5a2b}
 #ndv-suggestions .ndv-sug em{flex:0 0 auto;font-style:normal;font-size:11px;font-weight:800;color:var(--sda-accent,#FF8A3D)}
 .ndv-chips{display:flex;gap:6px;overflow-x:auto;padding:8px;scrollbar-width:none}
 .ndv-chip{flex:0 0 auto;padding:7px 11px;border:1px solid var(--sda-hairline,rgba(255,255,255,.14));border-radius:999px;background:none;color:inherit;font-size:12px;font-weight:700}
@@ -1154,6 +1158,9 @@ function saveRecent(dest) {
   } catch { /* depolama dolu/kapalı: önemsiz */ }
 }
 
+const SOURCE_LABELS = { photon: 'OpenStreetMap', nominatim: 'OpenStreetMap', overpass: 'OpenStreetMap', tomtom: 'TomTom', google: 'Google', recent: 'Son gidilen' };
+const sourceBadge = (x) => (SOURCE_LABELS[x.source] ? `<i class="ndv-src ndv-src-${x.source}">${SOURCE_LABELS[x.source]}</i>` : '');
+
 const escapeHtml = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const formatKm = (km) => (km === null || km === undefined ? '' : km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(km < 10 ? 1 : 0)} km`);
 
@@ -1171,7 +1178,7 @@ function renderSuggestions(items, { chips = false, heading = '', googleQuery = '
   if (!box) return;
   const chipsHtml = chips ? `<div class="ndv-chips">${QUICK_CATEGORIES.map(([id, text]) => `<button type="button" class="ndv-chip" data-cat="${id}">${text}</button>`).join('')}</div>` : '';
   const head = heading ? `<div class="ndv-sug-head">${escapeHtml(heading)}</div>` : '';
-  const rows = items.map((x, i) => `<button type="button" class="ndv-sug" data-i="${i}"><span><b>${escapeHtml(x.title)}</b>${x.subtitle ? `<small>${escapeHtml(x.subtitle)}</small>` : ''}</span>${x.distanceKm !== null && x.distanceKm !== undefined ? `<em>${formatKm(x.distanceKm)}</em>` : ''}</button>`).join('');
+  const rows = items.map((x, i) => `<button type="button" class="ndv-sug" data-i="${i}"><span><b>${escapeHtml(x.title)}</b>${x.subtitle ? `<small>${escapeHtml(x.subtitle)}</small>` : ''}${sourceBadge(x)}</span>${x.distanceKm !== null && x.distanceKm !== undefined ? `<em>${formatKm(x.distanceKm)}</em>` : ''}</button>`).join('');
   const gmaps = googleQuery ? `<button type="button" class="ndv-sug ndv-gmaps"><span><b>Google Haritalar'da ara</b><small>"${escapeHtml(googleQuery)}" için Google'da arat, rotayı oradan aç</small></span></button>` : '';
   if (!chipsHtml && !rows && !gmaps) { show('ndv-suggestions', 'none'); return; }
   box.innerHTML = chipsHtml + head + rows + gmaps;
@@ -1198,7 +1205,7 @@ async function searchCategory(category) {
   renderSuggestions([], { chips: true, heading: 'Yakındakiler aranıyor…' });
   try {
     const found = await findNearbyPlaces(category, pos.latitude, pos.longitude, 8000);
-    const items = found.slice(0, 8).map((p) => ({ title: p.name, subtitle: p.brand && p.brand !== p.name ? p.brand : '', lat: p.lat, lon: p.lon, distanceKm: p.distanceKm }));
+    const items = found.slice(0, 8).map((p) => ({ title: p.name, subtitle: p.brand && p.brand !== p.name ? p.brand : '', lat: p.lat, lon: p.lon, distanceKm: p.distanceKm, source: p.source }));
     renderSuggestions(items, { chips: true, heading: items.length ? 'Yakındakiler (en yakın önce)' : 'Yakında sonuç bulunamadı' });
   } catch (error) {
     logWarn('navigation', 'Kategori araması başarısız', error);

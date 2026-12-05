@@ -142,7 +142,7 @@ export async function searchAddress(query, limit = 5, nearOverride = null, onPar
       const distanceKm = near ? haversineDistanceKm(near.lat, near.lon, r.lat, r.lon) : null;
       const score = rel * 100 - (distanceKm === null ? 0 : Math.min(distanceKm, 800) / 6)
         + (r.source === 'recent' ? 25 : 0) + (r.source === 'google' ? 40 : 0) + (r.source === 'tomtom' ? 30 : 0);
-      scored.push({ score, item: { label: [r.title, r.subtitle].filter(Boolean).join(', '), title: r.title, subtitle: r.subtitle, lat: r.lat, lon: r.lon, distanceKm } });
+      scored.push({ score, item: { label: [r.title, r.subtitle].filter(Boolean).join(', '), title: r.title, subtitle: r.subtitle, lat: r.lat, lon: r.lon, distanceKm, source: r.source } });
     }
     return scored.sort((a, b) => b.score - a.score).slice(0, limit).map((x) => x.item);
   };
