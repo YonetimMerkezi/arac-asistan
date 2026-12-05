@@ -414,8 +414,30 @@ function applyMapType() {
     const before = firstSymbol?.id ?? (map.getLayer('alt-routes-line') ? 'alt-routes-line' : undefined);
     map.addLayer({ id: 'sat-layer', type: 'raster', source: 'sat' }, before);
   }
+  ensureBuildings3d(map);
   if (map.getLayer('sat-layer')) map.setLayoutProperty('sat-layer', 'visibility', S.satellite ? 'visible' : 'none');
   el('ndv-sat-btn')?.classList.toggle('active', S.satellite);
+}
+
+/** 3D binalar: stilde yoksa/gizliyse OpenMapTiles 'building' katmanından kendi extrusion katmanımızı ekler. */
+function ensureBuildings3d(map) {
+  try {
+    const layers = map.getStyle()?.layers ?? [];
+    const existing = layers.filter((l) => l.type === 'fill-extrusion');
+    existing.forEach((l) => map.setLayoutProperty(l.id, 'visibility', 'visible'));
+    if (existing.length || map.getLayer('ndv-buildings-3d')) return;
+    const src = Object.entries(map.getStyle().sources ?? {}).find(([, v]) => v.type === 'vector')?.[0];
+    if (!src) return;
+    map.addLayer({
+      id: 'ndv-buildings-3d', type: 'fill-extrusion', source: src, 'source-layer': 'building', minzoom: 14,
+      paint: {
+        'fill-extrusion-color': '#d6d2c8',
+        'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 8],
+        'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+        'fill-extrusion-opacity': 0.85,
+      },
+    });
+  } catch (error) { logWarn('navigation', '3D bina katmanı eklenemedi', error); }
 }
 
 function toggleSatellite() {
@@ -726,7 +748,7 @@ function engineFrame(now) {
   const speed = (S.lastPos?.speedKmh) || 0;
   const distToTurn = S.navActive && S.lastPos ? distanceToNextStep(S.lastPos) : null;
   const wantZoom = targetZoom(speed, distToTurn);
-  const wantPitch = S.navActive || speed > 8 ? 55 : 0;
+  const wantPitch = S.navActive || speed > 8 ? 55 : 45; // durağan takipte de eğik: 3D binalar görünür
   if (S.camZoom === null) S.camZoom = map.getZoom();
   if (S.camPitch === null) S.camPitch = map.getPitch();
   S.camZoom += (wantZoom - S.camZoom) * (1 - Math.exp(-dt / 0.9));
