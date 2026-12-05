@@ -54,6 +54,12 @@ const RASTER_STYLE = {
   sources: { osm: { type: 'raster', tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 19, attribution: '© OpenStreetMap' } },
   layers: [{ id: 'osm', type: 'raster', source: 'osm' }],
 };
+/** TomTom vektör stili açılamazsa önce TomTom karo haritası denenir (güncel yollar korunur), o da olmazsa OSM. */
+const tomtomRasterStyle = () => ({
+  version: 8,
+  sources: { tt: { type: 'raster', tiles: [`https://api.tomtom.com/map/1/tile/basic/main/{z}/{x}/{y}.png?key=${getTomTomKey()}&tileSize=256`], tileSize: 256, maxzoom: 22, attribution: '© TomTom, © OpenStreetMap' } },
+  layers: [{ id: 'tt', type: 'raster', source: 'tt' }],
+});
 const STYLE_TIMEOUT_MS = 9000;
 const OFF_ROUTE_METERS = 45;
 const OFF_ROUTE_HITS = 2;
@@ -297,6 +303,13 @@ function injectCss() {
 #ndv-traffic-btn{bottom:226px;font-size:18px}
 #ndv-base-btn{bottom:280px;font-size:18px}
 #ndv-base-btn.active{outline:3px solid #FFD54A}
+#ndv-root:not(.ndv-fullscreen) :is(#ndv-follow-btn,#ndv-voice-btn,#ndv-sat-btn,#ndv-fuel-btn,#ndv-traffic-btn,#ndv-base-btn){width:40px;height:40px;font-size:16px}
+#ndv-root:not(.ndv-fullscreen) #ndv-follow-btn{bottom:8px;right:8px}
+#ndv-root:not(.ndv-fullscreen) #ndv-voice-btn{bottom:54px;right:8px}
+#ndv-root:not(.ndv-fullscreen) #ndv-sat-btn{bottom:100px;right:8px}
+#ndv-root:not(.ndv-fullscreen) #ndv-fuel-btn{bottom:8px;right:54px}
+#ndv-root:not(.ndv-fullscreen) #ndv-traffic-btn{bottom:54px;right:54px}
+#ndv-root:not(.ndv-fullscreen) #ndv-base-btn{bottom:100px;right:54px}
 #ndv-traffic-btn.active{outline:3px solid #22c55e}
 #ndv-lanes{display:none;position:absolute;left:0;top:calc(100% + 6px);gap:5px;z-index:12}
 #ndv-lanes .ln{min-width:34px;height:40px;padding:0 5px;border-radius:9px;background:#0e1118f2;color:#8992a3;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:900;border:2px solid transparent}
@@ -608,6 +621,7 @@ function toggleBaseMap() {
   try { localStorage.setItem('sda.nav.base', next); } catch { /* önemsiz */ }
   S.baseMap = next;
   S.styleFailedOver = false;
+  S.ttRasterTried = false;
   S.map.setStyle(next === 'tomtom' ? tomtomStyleUrl() : STYLE_URL);
   el('ndv-base-btn')?.classList.toggle('active', next === 'tomtom');
   banner(next === 'tomtom' ? 'Harita: TomTom (güncel yol verisi)' : 'Harita: OpenStreetMap', 3000);
@@ -616,6 +630,15 @@ function toggleBaseMap() {
 function failOverToRaster(reason) {
   if (S.baseMap === 'tomtom' && !S.ready) {
     // TomTom stili açılamadı: önce OpenStreetMap vektör haritasına dön, o da olmazsa karo haritasına.
+    if (!S.ttRasterTried) {
+      S.ttRasterTried = true;
+      logWarn('navigation', `TomTom vektör haritası açılamadı (${reason}); TomTom karo haritası deneniyor`);
+      S.failoverAt = Date.now();
+      try { S.map.setStyle(tomtomRasterStyle()); } catch (error) { logWarn('navigation', 'TomTom karo stili ayarlanamadı', error); }
+      S.map.once('idle', () => { if (!S.ready && S.baseMap === 'tomtom') { S.ready = true; addRouteLayers(); restoreOverlays(); el('ndv-loading')?.classList.add('hidden'); } });
+      setTimeout(() => { if (!S.ready && !S.styleFailedOver) failOverToRaster('karo zaman aşımı'); }, STYLE_TIMEOUT_MS);
+      return;
+    }
     logWarn('navigation', `TomTom haritası açılamadı (${reason}); OpenStreetMap'e geçiliyor`);
     S.baseMap = 'osm';
     S.failoverAt = Date.now();
