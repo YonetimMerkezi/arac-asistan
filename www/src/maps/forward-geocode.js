@@ -106,35 +106,51 @@ function searchRecents(query) {
  * @param {{lat:number, lon:number}|null} [nearOverride] - Verilmezse son GPS konumu kullanılır.
  * @returns {Promise<AddressSuggestion[]>}
  */
-export async function searchAddress(query, limit = 5, nearOverride = null) {
+export async function searchAddress(query, limit = 5, nearOverride = null, onPartial = null) {
   const trimmed = query.trim();
   if (trimmed.length < 2) return [];
   const pos = getLastPosition();
   const near = nearOverride ?? (pos ? { lat: pos.latitude, lon: pos.longitude } : null);
 
-  const settled = await Promise.allSettled([searchPhoton(trimmed, limit, near), searchNominatim(trimmed, limit, near), searchOverpassNamed(trimmed, near), hasGooglePlaces() ? googleTextSearch(trimmed, near, 8).then((rs) => rs.map((r) => ({ ...r, source: 'google' }))) : Promise.resolve([]), hasTomTom() ? tomtomSearch(trimmed, near, 8).then((rs) => rs.map((r) => ({ ...r, source: 'tomtom' }))) : Promise.resolve([])]);
-  const all = [...searchRecents(trimmed), ...settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : []))];
-  if (settled.slice(0, 2).every((r) => r.status === 'rejected')) logWarn('forward-geocode', `Adres araması başarısız: "${trimmed}"`, settled[0].reason);
-
+  const sources = [
+    searchPhoton(trimmed, limit, near),
+    searchNominatim(trimmed, limit, near),
+    searchOverpassNamed(trimmed, near),
+    hasGooglePlaces() ? googleTextSearch(trimmed, near, 8).then((rs) => rs.map((r) => ({ ...r, source: 'google' }))) : Promise.resolve([]),
+    hasTomTom() ? tomtomSearch(trimmed, near, 8).then((rs) => rs.map((r) => ({ ...r, source: 'tomtom' }))) : Promise.resolve([]),
+  ];
+  const collected = [...searchRecents(trimmed)];
   const q = norm(trimmed);
   const tokens = q.split(/\s+/).filter(Boolean);
-  const seen = new Set();
-  const scored = [];
-  for (const r of all) {
-    if (!Number.isFinite(r.lat) || !Number.isFinite(r.lon)) continue;
-    const key = `${norm(r.title)}|${r.lat.toFixed(3)}|${r.lon.toFixed(3)}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const name = norm(r.title);
-    const full = norm(`${r.title} ${r.subtitle}`);
-    let rel = 0;
-    if (name === q) rel = 3;
-    else if (name.startsWith(q)) rel = 2.5;
-    else if (tokens.length && tokens.every((t) => full.includes(t))) rel = 2;
-    else if (tokens.some((t) => full.includes(t))) rel = 1;
-    const distanceKm = near ? haversineDistanceKm(near.lat, near.lon, r.lat, r.lon) : null;
-    const score = rel * 100 - (distanceKm === null ? 0 : Math.min(distanceKm, 800) / 6) + (r.source === 'recent' ? 25 : 0) + (r.source === 'google' ? 40 : 0) + (r.source === 'tomtom' ? 30 : 0);
-    scored.push({ score, item: { label: [r.title, r.subtitle].filter(Boolean).join(', '), title: r.title, subtitle: r.subtitle, lat: r.lat, lon: r.lon, distanceKm } });
-  }
-  return scored.sort((a, b) => b.score - a.score).slice(0, limit).map((x) => x.item);
+
+  /** Toplanan sonuçları tekrarlardan arındırıp (1) metne uyum, (2) yakınlık, (3) kaynak güvenine göre sıralar. */
+  const rank = () => {
+    const seen = new Set();
+    const scored = [];
+    for (const r of collected) {
+      if (!Number.isFinite(r.lat) || !Number.isFinite(r.lon)) continue;
+      const key = `${norm(r.title)}|${r.lat.toFixed(3)}|${r.lon.toFixed(3)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const name = norm(r.title);
+      const full = norm(`${r.title} ${r.subtitle}`);
+      let rel = 0;
+      if (name === q) rel = 3;
+      else if (name.startsWith(q)) rel = 2.5;
+      else if (tokens.length && tokens.every((t) => full.includes(t))) rel = 2;
+      else if (tokens.some((t) => full.includes(t))) rel = 1;
+      const distanceKm = near ? haversineDistanceKm(near.lat, near.lon, r.lat, r.lon) : null;
+      const score = rel * 100 - (distanceKm === null ? 0 : Math.min(distanceKm, 800) / 6)
+        + (r.source === 'recent' ? 25 : 0) + (r.source === 'google' ? 40 : 0) + (r.source === 'tomtom' ? 30 : 0);
+      scored.push({ score, item: { label: [r.title, r.subtitle].filter(Boolean).join(', '), title: r.title, subtitle: r.subtitle, lat: r.lat, lon: r.lon, distanceKm } });
+    }
+    return scored.sort((a, b) => b.score - a.score).slice(0, limit).map((x) => x.item);
+  };
+
+  // Hızlı kaynak önce gösterilir: her kaynak gelir gelmez kısmi sonuç bildirilir (yavaş kaynak beklenmez).
+  if (collected.length) onPartial?.(rank());
+  sources.forEach((p) => p.then((rs) => { collected.push(...rs); onPartial?.(rank()); }).catch(() => {}));
+  const settled = await Promise.allSettled(sources);
+  if (settled.slice(0, 2).every((r) => r.status === 'rejected')) logWarn('forward-geocode', `Adres araması başarısız: "${trimmed}"`, settled[0].reason);
+  return rank();
 }

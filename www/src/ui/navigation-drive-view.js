@@ -70,6 +70,7 @@ const S = {
   camPitch: null,
   routeDrawnAt: 0,
   routeDrawnProgress: -1,
+  satellite: (() => { try { return localStorage.getItem('sda.nav.sat') === '1'; } catch { return false; } })(),
   alts: [],
   altIdx: 0,
   fasterBusy: false,
@@ -195,6 +196,7 @@ function ensureLayout() {
       </div>
       <div id="ndv-camera-badge">● Radar</div>
       <button id="ndv-follow-btn" type="button" aria-label="Konuma dön">◎</button>
+      <button id="ndv-sat-btn" type="button" aria-label="Uydu görünümü">🛰</button>
       <button id="ndv-voice-btn" type="button" aria-label="Sesli yönlendirme">🔊</button>
       <button id="ndv-fullscreen-exit" type="button" aria-label="Tam ekrandan çık">×</button>
       <div id="ndv-faster"><div id="ndv-faster-text"></div><button id="ndv-faster-yes" type="button">Geç</button><button id="ndv-faster-no" type="button" aria-label="Kapat">×</button></div>
@@ -250,10 +252,12 @@ function injectCss() {
 #ndv-limit-val{color:#111;font-weight:900;font-size:19px;line-height:1}
 #ndv-limit-est{position:absolute;top:-6px;right:-4px;font-size:13px;font-weight:900;color:#fff;text-shadow:0 0 3px #000,0 0 3px #000}
 #ndv-camera-badge{display:none;position:absolute;right:10px;bottom:120px;z-index:10;background:#dc2626e8;color:#fff;padding:7px 11px;border-radius:10px;font-size:12px;font-weight:800}
-#ndv-follow-btn,#ndv-voice-btn{position:absolute;right:10px;z-index:15;width:46px;height:46px;border:0;border-radius:50%;background:#0e1118eb;color:#fff;font-size:21px}
+#ndv-follow-btn,#ndv-voice-btn,#ndv-sat-btn{position:absolute;right:10px;z-index:15;width:46px;height:46px;border:0;border-radius:50%;background:#0e1118eb;color:#fff;font-size:21px}
 #ndv-follow-btn{bottom:10px}
 #ndv-follow-btn.active{outline:3px solid #22c55e}
 #ndv-voice-btn{bottom:64px;font-size:18px}
+#ndv-sat-btn{bottom:118px;font-size:18px}
+#ndv-sat-btn.active{outline:3px solid #3b9bff}
 #ndv-voice-btn.off{opacity:.55}
 #ndv-fullscreen-exit{display:none;position:absolute;right:10px;top:10px;z-index:30;width:42px;height:42px;border:0;border-radius:50%;background:#0e1118dd;color:#fff;font-size:24px}
 #ndv-turn-card{display:none;position:absolute;left:10px;right:62px;top:84px;z-index:12;min-width:0;align-items:center;gap:12px;padding:10px 13px;border-radius:15px;background:#0e1118f2;color:#fff;box-shadow:0 4px 18px #0006}
@@ -372,6 +376,32 @@ function updateRouteLineThrottled() {
   updateRouteLine();
 }
 
+/** Uydu görünümü: Esri World Imagery karoları, etiketlerin ALTINA ve rota çizgisinin altına eklenir. */
+function applyMapType() {
+  const map = S.map;
+  if (!map || !S.ready) return;
+  if (S.satellite && !map.getSource('sat')) {
+    map.addSource('sat', {
+      type: 'raster',
+      tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
+      tileSize: 256,
+      maxzoom: 19,
+      attribution: 'Esri, Maxar, Earthstar Geographics',
+    });
+    const firstSymbol = map.getStyle().layers.find((l) => l.type === 'symbol');
+    const before = firstSymbol?.id ?? (map.getLayer('alt-routes-line') ? 'alt-routes-line' : undefined);
+    map.addLayer({ id: 'sat-layer', type: 'raster', source: 'sat' }, before);
+  }
+  if (map.getLayer('sat-layer')) map.setLayoutProperty('sat-layer', 'visibility', S.satellite ? 'visible' : 'none');
+  el('ndv-sat-btn')?.classList.toggle('active', S.satellite);
+}
+
+function toggleSatellite() {
+  S.satellite = !S.satellite;
+  try { localStorage.setItem('sda.nav.sat', S.satellite ? '1' : '0'); } catch { /* önemsiz */ }
+  applyMapType();
+}
+
 function initMap(lat, lon) {
   if (S.map) return;
   const container = el('ndv-map');
@@ -396,8 +426,8 @@ function initMap(lat, lon) {
   S.carPos = { lat, lon };
 
   const hideLoading = () => el('ndv-loading')?.classList.add('hidden');
-  S.map.on('load', () => { S.ready = true; addRouteLayers(); hideLoading(); });
-  S.map.on('style.load', () => { addRouteLayers(); });
+  S.map.on('load', () => { S.ready = true; addRouteLayers(); applyMapType(); hideLoading(); });
+  S.map.on('style.load', () => { addRouteLayers(); applyMapType(); });
   S.map.on('error', (event) => {
     const status = event?.error?.status;
     // Stil yüklenemediyse (ağ/sunucu) basit OSM karolarına geç; harita boş kalmasın.
@@ -405,6 +435,7 @@ function initMap(lat, lon) {
   });
   setTimeout(() => { if (!S.ready && !S.styleFailedOver) failOverToRaster('stil zaman aşımı'); }, STYLE_TIMEOUT_MS);
 
+  S.map.on('movestart', (event) => { if (event.originalEvent && S.follow) setFollow(false); }); // kullanıcı kaydırdı/yakınlaştırdı
   S.map.on('dragstart', () => { if (S.follow) setFollow(false); });
   S.map.on('click', onMapClick);
   S.map.on('zoomend', refreshSignVisibility);
@@ -537,6 +568,7 @@ function engineFrame(now) {
 
   // 3) Kamera: takip açıksa ~40 fps jumpTo.
   if (!S.follow || !S.ready || now - S.camLast < 24) return;
+  if (map.isMoving()) return; // kullanıcı parmakla hareket ettiriyorsa kamerayı ellemez
   S.camLast = now;
   const speed = (S.lastPos?.speedKmh) || 0;
   const distToTurn = S.navActive && S.lastPos ? distanceToNextStep(S.lastPos) : null;
@@ -1203,7 +1235,10 @@ function search(query) {
   if (category) { S.searchTimer = setTimeout(() => void searchCategory(category), 250); return; }
   S.searchTimer = setTimeout(async () => {
     try {
-      let results = await searchAddress(query, 6);
+      renderSuggestions([], { googleQuery: query, heading: 'Aranıyor…' });
+      let results = await searchAddress(query, 6, null, (partial) => {
+        if (seq === S.searchSeq && partial.length) renderSuggestions(partial, { googleQuery: query });
+      });
       let heading = '';
       if (!results.length) {
         const words = query.split(/\s+/).filter(Boolean);
@@ -1252,6 +1287,7 @@ function bindEvents() {
   el('ndv-search-btn')?.addEventListener('click', () => { const q = el('ndv-input')?.value.trim(); if (q) search(q); });
   el('ndv-clear-search')?.addEventListener('click', () => { const i = el('ndv-input'); if (i) { i.value = ''; i.focus(); } showIdleSuggestions(); });
   el('ndv-follow-btn')?.addEventListener('click', () => setFollow(true));
+  el('ndv-sat-btn')?.addEventListener('click', toggleSatellite);
   el('ndv-voice-btn')?.addEventListener('click', () => {
     S.voice = !S.voice;
     el('ndv-voice-btn')?.classList.toggle('off', !S.voice);

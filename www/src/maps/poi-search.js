@@ -190,8 +190,9 @@ async function nominatimCategory(category, lat, lon, radiusMeters) {
  */
 export async function findNearbyPlaces(category, lat, lon, radiusMeters = 8000) {
   if (!ALT_SOURCE_TERMS[category]) return [];
+  const cap = (promise, ms) => Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve([]), ms))]);
   const settled = await Promise.allSettled([
-    findNearbyPoi(category, lat, lon, radiusMeters),
+    cap(findNearbyPoi(category, lat, lon, radiusMeters), 7000),
     photonCategory(category, lat, lon),
     nominatimCategory(category, lat, lon, radiusMeters),
     hasTomTom() ? tomtomNearby(ALT_SOURCE_TERMS[category][1], lat, lon, radiusMeters).then((rs) => rs.map((r) => ({ id: r.id, name: r.title, brand: null, lat: r.lat, lon: r.lon }))) : Promise.resolve([]),
