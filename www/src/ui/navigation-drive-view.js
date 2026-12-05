@@ -457,8 +457,20 @@ function initMap(lat, lon) {
   });
   setTimeout(() => { if (!S.ready && !S.styleFailedOver) failOverToRaster('stil zaman aşımı'); }, STYLE_TIMEOUT_MS);
 
-  S.map.on('movestart', (event) => { if (event.originalEvent && S.follow) setFollow(false); }); // kullanıcı kaydırdı/yakınlaştırdı
-  S.map.on('dragstart', () => { if (S.follow) setFollow(false); });
+  // Parmak haritaya değdiği an kamera motoru durur (sürükleme eşiği aşılmadan jumpTo ile kavga etmesin).
+  const touchDown = () => { S.touchHold = true; clearTimeout(S.refollowTimer); };
+  const touchUp = () => { S.touchHold = false; };
+  container.addEventListener('pointerdown', touchDown, { passive: true });
+  container.addEventListener('touchstart', touchDown, { passive: true });
+  ['pointerup', 'pointercancel', 'touchend', 'touchcancel'].forEach((n) => container.addEventListener(n, touchUp, { passive: true }));
+  const userMoved = () => {
+    if (S.follow) setFollow(false); // kullanıcı kaydırdı/yakınlaştırdı
+    clearTimeout(S.refollowTimer);
+    // Navigasyonda parmağı çekince 10 sn sonra araca geri döner (◎ ile hemen de dönülür).
+    if (S.navActive) S.refollowTimer = setTimeout(() => { if (S.navActive && !S.touchHold) setFollow(true); }, 10000);
+  };
+  S.map.on('movestart', (event) => { if (event.originalEvent) userMoved(); });
+  S.map.on('dragstart', userMoved);
   S.map.on('click', onMapClick);
   S.map.on('zoomend', refreshSignVisibility);
 
@@ -709,7 +721,7 @@ function engineFrame(now) {
 
   // 3) Kamera: takip açıksa ~40 fps jumpTo.
   if (!S.follow || !S.ready || now - S.camLast < 24) return;
-  if (map.isMoving()) return; // kullanıcı parmakla hareket ettiriyorsa kamerayı ellemez
+  if (S.touchHold || map.isMoving()) return; // kullanıcı parmakla hareket ettiriyorsa kamerayı ellemez
   S.camLast = now;
   const speed = (S.lastPos?.speedKmh) || 0;
   const distToTurn = S.navActive && S.lastPos ? distanceToNextStep(S.lastPos) : null;
