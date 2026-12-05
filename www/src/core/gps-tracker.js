@@ -159,12 +159,36 @@ export function getLastPosition() {
   return lastPosition;
 }
 
+/** GPS kalitesi tanısı: her ~30 sn'de ortalama/en uzun aralık, teslim gecikmesi ve doğruluk günlüğe yazılır. */
+const gpsStats = { n: 0, last: 0, sumGap: 0, maxGap: 0, sumLat: 0, sumAcc: 0, since: 0 };
+function recordGpsStats(now, latencyMs, accuracy) {
+  if (gpsStats.last) {
+    const gap = now - gpsStats.last;
+    gpsStats.sumGap += gap;
+    gpsStats.maxGap = Math.max(gpsStats.maxGap, gap);
+  }
+  gpsStats.last = now;
+  gpsStats.n += 1;
+  gpsStats.sumLat += latencyMs;
+  gpsStats.sumAcc += Number(accuracy) || 0;
+  if (!gpsStats.since) gpsStats.since = now;
+  if (now - gpsStats.since >= 30000 && gpsStats.n > 2) {
+    const n = gpsStats.n;
+    logInfo('gps-tracker', `GPS tanı: ${n} konum / 30 sn, ort. aralık ${(gpsStats.sumGap / (n - 1) / 1000).toFixed(2)} sn, en uzun ${(gpsStats.maxGap / 1000).toFixed(1)} sn, ort. teslim gecikmesi ${(gpsStats.sumLat / n / 1000).toFixed(2)} sn, ort. doğruluk ${(gpsStats.sumAcc / n).toFixed(0)} m`);
+    Object.assign(gpsStats, { n: 0, sumGap: 0, maxGap: 0, sumLat: 0, sumAcc: 0, since: now });
+  }
+}
+
 /**
  * @param {import('@capacitor/geolocation').Position} position
  */
 function handlePosition(position) {
   const { latitude, longitude, speed, heading, accuracy, altitude } = position.coords;
   const now = Date.now();
+  // Konumun GERÇEKTE ölçüldüğü an (GPS zaman damgası). Teslim gecikmesi araç tahmininde telafi edilir.
+  const rawFixTime = Number(position.timestamp);
+  const fixTime = Number.isFinite(rawFixTime) && rawFixTime <= now + 500 && now - rawFixTime <= 6000 ? rawFixTime : now;
+  recordGpsStats(now, now - fixTime, accuracy);
 
   // DÜZELTME: Bazı cihazlarda/GPS çiplerinde native `coords.speed` alanı
   // GÜVENİLİR DOLMUYOR - araç hareket halindeyken bile sürekli null/0
@@ -213,6 +237,7 @@ function handlePosition(position) {
     accuracy,
     altitude: typeof altitude === 'number' && !Number.isNaN(altitude) ? altitude : null,
     timestamp: now,
+    fixTime,
   };
 
   for (const listener of listeners) {

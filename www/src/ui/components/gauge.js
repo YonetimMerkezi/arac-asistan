@@ -33,7 +33,8 @@
 const ARC_DEGREES = 270;
 const ARC_START_DEGREE = 135;
 const DEFAULT_TICK_COUNT = 9;
-const ANIMATION_MS = 380;
+/** Gösterge yumuşatma zaman sabiti (sn): küçük = hızlı takip, büyük = daha yumuşak. */
+const GAUGE_TAU_S = 0.11;
 const C = { cx: 80, cy: 80, r: 61 };
 
 const LEGACY_ALIASES = {
@@ -75,7 +76,6 @@ const escapeHtml = (value) => String(value)
   .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
   .replaceAll('"', '&quot;').replaceAll("'", '&#039;');
 
-const easeOutCubic = (t) => 1 - (1 - t) ** 3;
 
 export class SdaGauge extends HTMLElement {
   static get observedAttributes() {
@@ -94,7 +94,7 @@ export class SdaGauge extends HTMLElement {
 
   connectedCallback() { this.update(true); }
 
-  disconnectedCallback() { cancelAnimationFrame(this._raf); }
+  disconnectedCallback() { cancelAnimationFrame(this._raf); this._raf = 0; }
 
   attributeChangedCallback(name) {
     if (this.isConnected) this.update(name !== 'value' && name !== 'state');
@@ -492,24 +492,40 @@ export class SdaGauge extends HTMLElement {
       : `${m.label}: ${this.formatValue(m.value)} ${m.unit}`);
   }
 
+  /**
+   * Değeri hedefe KESİNTİSİZ yumuşatarak yaklaştırır. Eskiden her yeni okumada easeOut animasyonu baştan
+   * başlıyordu: her örnekte hızlı kalkıp yavaşça durduğundan akış "kesik kesik" görünüyordu. Şimdi tek bir
+   * çizim döngüsü, gösterilen değeri en son hedefe üstel olarak yaklaştırır; yeni örnek gelince hız
+   * süreksizliği olmaz (sürekli, akıcı hareket).
+   */
   animateTo(m) {
-    cancelAnimationFrame(this._raf);
+    this._m = m;
     const target = m.state === 'nodata' ? m.min : Math.max(m.min, Math.min(m.max, m.value));
-    const from = this._shown ?? target;
-    const paint = (v) => this.paint(v, m);
-
-    if (this._shown === null || Math.abs(from - target) < (m.max - m.min) * 0.0005) {
+    this._target = target;
+    const eps = (m.max - m.min) * 0.0005;
+    if (this._shown === null || Math.abs(this._shown - target) < eps) {
+      cancelAnimationFrame(this._raf);
+      this._raf = 0;
       this._shown = target;
-      paint(target);
+      this.paint(target, m);
       return;
     }
-    const startAt = performance.now();
+    if (this._raf) return; // döngü zaten çalışıyor: yeni hedefi kendisi izler
+    this._last = performance.now();
     const step = (now) => {
-      const t = Math.min(1, (now - startAt) / ANIMATION_MS);
-      const v = from + (target - from) * easeOutCubic(t);
-      this._shown = v;
-      paint(v);
-      if (t < 1) this._raf = requestAnimationFrame(step);
+      const dt = Math.min(0.1, Math.max(0.001, (now - this._last) / 1000));
+      this._last = now;
+      const mm = this._m;
+      const tgt = this._target;
+      this._shown += (tgt - this._shown) * (1 - Math.exp(-dt / GAUGE_TAU_S));
+      if (Math.abs(tgt - this._shown) < (mm.max - mm.min) * 0.0005) {
+        this._shown = tgt;
+        this.paint(tgt, mm);
+        this._raf = 0;
+        return;
+      }
+      this.paint(this._shown, mm);
+      this._raf = requestAnimationFrame(step);
     };
     this._raf = requestAnimationFrame(step);
   }

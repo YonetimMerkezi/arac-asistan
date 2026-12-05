@@ -888,7 +888,7 @@ function registerFix(pos) {
     along: snapped ? S.snap.along : 0,
     snapped,
     speedMs: (pos.speedKmh || 0) / 3.6,
-    at: Date.now(),
+    at: pos.fixTime ?? Date.now(), // konumun gerçekten ölçüldüğü an: teslim gecikmesi ileri tahminle telafi edilir
   };
   if (!S.engineRaf) S.engineRaf = requestAnimationFrame(engineFrame);
 }
@@ -908,7 +908,7 @@ function engineFrame(now) {
   S.engineLast = now;
 
   // 1) Hedef konum: son konum + hız x geçen süre (en fazla 2,5 sn tahmin).
-  const age = Math.min(2.5, (Date.now() - f.at) / 1000);
+  const age = Math.min(3.5, Math.max(0, (Date.now() - f.at) / 1000));
   const adv = f.speedMs * age;
   let tLat;
   let tLon;
