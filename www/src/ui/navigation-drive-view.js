@@ -22,7 +22,7 @@ import { Browser } from '@capacitor/browser';
 import { hasGooglePlaces } from '../maps/google-places.js';
 import { findNearbyPlaces, findNearbyPoi } from '../maps/poi-search.js';
 import { reverseGeocodeIlIlce } from '../maps/reverse-geocode.js';
-import { resolveStationBrand } from './navigation-fuel-panel.js';
+import { resolveStationBrand, openStationModal } from './navigation-fuel-panel.js';
 import { brandMarkerMarkup, brandColor } from './components/brand-badge.js';
 import { getDrivingRoute } from '../maps/route-service.js';
 import { onPosition, getLastPosition, getStoredPosition } from '../core/gps-tracker.js';
@@ -549,7 +549,10 @@ async function onMapClick(event) {
     try {
       const { x, y } = event.point;
       const layers = S.map.getStyle().layers.filter((l) => l.type === 'symbol').map((l) => l.id);
-      hit = S.map.queryRenderedFeatures([[x - 14, y - 14], [x + 14, y + 14]], { layers }).find((f) => (f.properties?.['name:tr'] || f.properties?.name) && f.geometry?.type === 'Point') || null;
+      const feats = S.map.queryRenderedFeatures([[x - 18, y - 18], [x + 18, y + 18]], { layers });
+      const fuelFeat = feats.find((f) => (f.properties?.class === 'fuel' || f.properties?.subclass === 'fuel') && f.geometry?.type === 'Point');
+      if (fuelFeat) { const [fl, fa] = fuelFeat.geometry.coordinates; void openFuelAt(fa, fl, fuelFeat.properties['name:tr'] || fuelFeat.properties.name || ''); return; }
+      hit = feats.find((f) => (f.properties?.['name:tr'] || f.properties?.name) && f.geometry?.type === 'Point') || null;
     } catch { /* etiket bulunamadı: düz nokta */ }
     if (hit) {
       const [flon, flat] = hit.geometry.coordinates;
@@ -558,7 +561,8 @@ async function onMapClick(event) {
     return;
   }
   const id = S.pendingFavorite;
-  const label = id === 'home' ? 'Ev' : 'İş';
+  const label = S.pendingFavoriteLabel || (id === 'home' ? 'Ev' : 'İş');
+  S.pendingFavoriteLabel = null;
   S.pendingFavorite = null;
   setFollow(false);
   try {
@@ -581,7 +585,7 @@ function clearFuelMarkers() {
 /** İstasyon verisi: önce Yakıt önbelleği; boşsa Harita sekmesindeki gibi canlı arama (25 km) + il/ilçe fiyatları. */
 async function loadFuelData() {
   const cache = getFuelStationCache();
-  if ((cache.stations ?? []).length) { S.fuelData = { stations: cache.stations, prices: cache.prices ?? [] }; return; }
+  if ((cache.stations ?? []).length) { S.fuelData = { stations: cache.stations, prices: cache.prices ?? [], location: cache.location ?? null }; return; }
   const pos = S.lastPos || getLastPosition();
   if (!pos) return;
   void forceRefreshFuelStationCache();
@@ -589,7 +593,7 @@ async function loadFuelData() {
     const stations = await findNearbyPoi('fuel', pos.latitude, pos.longitude, 25000);
     const loc = await reverseGeocodeIlIlce(pos.latitude, pos.longitude).catch(() => null);
     const prices = loc ? await getFuelPrices(loc.il, loc.ilce, pos.longitude).catch(() => []) : [];
-    S.fuelData = { stations, prices };
+    S.fuelData = { stations, prices, location: loc };
   } catch (error) { logWarn('navigation', 'Benzinlikler alınamadı', error); }
 }
 
@@ -647,6 +651,27 @@ function toggleFuel() {
     renderFuelMarkers();
     void loadFuelData().then(() => { if (S.fuelOn) { renderFuelMarkers(); msg('Benzinlikler gösteriliyor.'); } });
   } else { clearFuelMarkers(); renderFuelFilter(); closePin(); }
+}
+
+function fuelContext() {
+  const cache = getFuelStationCache();
+  return {
+    prices: (cache.prices?.length ? cache.prices : S.fuelData?.prices) ?? [],
+    location: cache.location ?? S.fuelData?.location ?? null,
+    stations: (cache.stations ?? []).length ? cache.stations : (S.fuelData?.stations ?? []),
+  };
+}
+
+/** Haritadaki yerel benzinlik simgesine dokunuldu: en yakın istasyonu bulup fiyat/ayrıntı kartını açar. */
+async function openFuelAt(lat, lon, name) {
+  if (!fuelContext().stations.length) { banner('Benzinlik verisi yükleniyor…', 0); await loadFuelData(); hideBanner(); }
+  const { stations, prices } = fuelContext();
+  let best = null;
+  let bestD = 90;
+  stations.forEach((st) => { const d = haversineM(lat, lon, st.lat, st.lon); if (d < bestD) { bestD = d; best = st; } });
+  if (!best) { void dropPin(lat, lon, name || 'Benzinlik'); return; }
+  const brand = resolveStationBrand(best, prices);
+  showFuelCard(best, matchStationByName(prices, brand || best.name), brand);
 }
 
 function showFuelCard(st, price, resolvedBrand = '') {
@@ -1535,10 +1560,16 @@ function refreshFavorites() {
   const all = listFavoriteLocations();
   const row = el('ndv-fav-row');
   if (row) {
-    const extra = all.filter((f) => f.id !== 'home' && f.id !== 'work');
-    row.style.display = extra.length ? 'flex' : 'none';
-    row.innerHTML = extra.map((f) => `<button type="button" data-fav="${escapeHtml(f.id)}">★ ${escapeHtml(f.label)}</button>`).join('');
-    row.onclick = (e) => { const id = e.target?.dataset?.fav; if (id) void goFavorite(id); };
+    const list = S.favEdit ? all : all.filter((f) => f.id !== 'home' && f.id !== 'work');
+    row.style.display = all.length ? 'flex' : 'none';
+    row.innerHTML = `<button type="button" data-favedit="1" style="background:${S.favEdit ? '#FF8A3D' : '#2b3442'};border-color:transparent;color:${S.favEdit ? '#1b1206' : '#fff'}">${S.favEdit ? '✓ Bitti' : '✎ Düzenle'}</button>`
+      + list.map((f) => `<button type="button" data-fav="${escapeHtml(f.id)}">${S.favEdit ? '✎' : f.id === 'home' ? '⌂' : f.id === 'work' ? '▣' : '★'} ${escapeHtml(f.label)}</button>`).join('');
+    row.onclick = (e) => {
+      if (e.target?.dataset?.favedit) { S.favEdit = !S.favEdit; closePin(); refreshFavorites(); return; }
+      const id = e.target?.dataset?.fav;
+      if (!id) return;
+      if (S.favEdit) showFavEditor(getFavoriteLocation(id)); else void goFavorite(id);
+    };
   }
   (S.favMarkers || []).forEach((m) => m.remove());
   S.favMarkers = [];
@@ -1548,9 +1579,32 @@ function refreshFavorites() {
     node.className = 'ndv-fav-pin';
     node.textContent = f.id === 'home' ? '⌂' : f.id === 'work' ? '▣' : '★';
     node.title = f.label;
-    node.onclick = (e) => { e.stopPropagation(); S.markerTapAt = Date.now(); void dropPin(f.lat, f.lon ?? f.lng, f.label); };
+    node.onclick = (e) => { e.stopPropagation(); S.markerTapAt = Date.now(); showFavEditor(f); };
     S.favMarkers.push(new maplibregl.Marker({ element: node, anchor: 'center' }).setLngLat([f.lon ?? f.lng, f.lat]).addTo(S.map));
   });
+}
+
+/** Kayıtlı favori için kart: adı değiştir, rota, konumu taşı, sil. */
+function showFavEditor(f) {
+  const card = el('ndv-pin-card');
+  if (!f || !card) return;
+  S.pinMarker?.remove();
+  S.pinMarker = null;
+  const lat = f.lat;
+  const lon = f.lon ?? f.lng;
+  card.innerHTML = `<small>${f.id === 'home' ? '⌂ Ev' : f.id === 'work' ? '▣ İş' : '★ Favori'}</small><input id="ndv-fav-name" type="text" value="${escapeHtml(f.label)}" aria-label="Favori adı">
+    <div class="ndv-pin-row"><button class="go" data-fav-act="route" type="button">Rota</button><button data-fav-act="save" type="button">Kaydet</button><button data-fav-act="move" type="button">Taşı</button><button data-fav-act="del" type="button">Sil</button><button class="x" data-fav-act="close" type="button" aria-label="Kapat">×</button></div>`;
+  show('ndv-pin-card', 'flex');
+  card.onclick = async (e) => {
+    const act = e.target?.dataset?.favAct;
+    if (!act) return;
+    const name = el('ndv-fav-name')?.value.trim() || f.label;
+    if (act === 'close') { closePin(); return; }
+    if (act === 'route') { closePin(); await routeTo({ lat, lon, label: name }); return; }
+    if (act === 'save') { await setFavoriteLocation({ ...f, label: name }); msg(`${name} güncellendi.`); closePin(); return; }
+    if (act === 'del') { await removeFavoriteLocation(f.id); msg(`${f.label} silindi.`); closePin(); return; }
+    if (act === 'move') { S.pendingFavorite = f.id; S.pendingFavoriteLabel = name; setFollow(false); closePin(); banner(`"${name}" için haritada yeni noktaya dokunun.`, 6000); }
+  };
 }
 
 async function goFavorite(id) {

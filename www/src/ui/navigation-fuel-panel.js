@@ -352,7 +352,7 @@ function renderMarkersAndList({ map, filtered, prices, listEl, statusEl, locatio
  * @param {{il: string, ilce: string}|null} args.location
  * @param {() => void} args.onSaved - Marka kaydedildikten sonra haritayı/listeyi yeniden çizmek için.
  */
-function openStationModal({ poi, prices, location, onSaved }) {
+export function openStationModal({ poi, prices, location, onSaved }) {
   // DÜZELTME: `prices` parametresi, bu modalı açan işaretçi HANGİ ANDA
   // oluşturulduysa o andaki fiyat listesinin bir kopyasıdır (closure) -
   // önbellek daha sonra tazelenmiş olsa bile (ör. bir markanın fiyatı biraz
