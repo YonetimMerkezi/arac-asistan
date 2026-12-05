@@ -542,6 +542,8 @@ export class SdaGauge extends HTMLElement {
 
   formatValue(value) {
     if (!Number.isFinite(value)) return '--';
+    // Hız ve motor devri her zaman TAM SAYI (animasyon ara değerleri 3,4 gibi görünmesin).
+    if (/^(km\/h|mph|rpm)$/i.test(this.getAttribute('unit') ?? '')) return Math.round(value).toLocaleString('tr-TR', { useGrouping: false });
     if (Math.abs(value) >= 1000) return Math.round(value).toLocaleString('tr-TR');
     if (Number.isInteger(value)) return String(value);
     return Number(value.toFixed(1)).toString();

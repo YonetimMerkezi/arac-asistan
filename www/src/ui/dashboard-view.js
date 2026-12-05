@@ -42,6 +42,16 @@ const POLL_INTERVAL_MS = 15;
 /** Her turda okunan hızlı PID'ler (devir, hız, yük, gaz). Diğerleri (yavaş) her turda SIRAYLA yalnızca biri
  *  okunur: eskiden 5 turda bir hepsi birden okunuyor, gösterge o turda donup sonra bir anda atlıyordu. */
 const FAST_PIDS = new Set(['0C', '0D', '04', '11']);
+/** En çok izlenen iki değer (devir, hız): turun ORTASINDA bir kez daha okunur, güncelleme sıklığı ~2 katına çıkar. */
+const HOT_PIDS = new Set(['0C', '0D']);
+
+/** Bir tur için okuma sırası: widget listesi + ortada sıcak PID'lerin ikinci okuması. */
+function buildPassOrder(widgets) {
+  const order = [...widgets];
+  const hot = widgets.filter((w) => HOT_PIDS.has(w.pid));
+  if (hot.length && widgets.length > 3) order.splice(Math.ceil(order.length / 2), 0, ...hot);
+  return order;
+}
 let passCounter = 0;
 let slowCursor = 0;
 /** Yavaş widget'lardan en az bir kez denenenler (desteklenmeyen PID ilk-okuma önceliğini kilitlemesin). */
@@ -448,7 +458,7 @@ async function startPolling() {
 
     if (slowPick) slowTried.add(slowPick.pid);
 
-    for (const instance of config.widgets) {
+    for (const instance of buildPassOrder(config.widgets)) {
       if (!alive() || editMode) break;
       const def = getWidgetDefinition(instance.pid);
       if (!def) continue;

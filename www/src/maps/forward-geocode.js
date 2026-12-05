@@ -13,51 +13,101 @@
  */
 
 import { logWarn } from '../core/logger.js';
+import { getLastPosition } from '../core/gps-tracker.js';
+import { haversineDistanceKm } from '../trip/geo-utils.js';
 
 /** @type {string} Nominatim halka açık arama uç noktası. */
 const NOMINATIM_SEARCH_ENDPOINT = 'https://nominatim.openstreetmap.org/search';
+/** @type {string} Photon (OSM tabanlı, yazarken öneri ve konuma yakınlık ağırlığı destekler). */
+const PHOTON_ENDPOINT = 'https://photon.komoot.io/api/';
 
 /**
  * @typedef {Object} AddressSuggestion
  * @property {string} label - Görüntülenecek tam adres metni.
+ * @property {string} title - Kısa ad (işletme/yer/cadde).
+ * @property {string} subtitle - Mahalle/ilçe/il gibi ek bilgi.
  * @property {number} lat
  * @property {number} lon
+ * @property {number|null} distanceKm - Bulunduğun konuma uzaklık (konum biliniyorsa).
  */
+
+async function fetchJson(url, timeoutMs = 5000) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return await response.json();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+const norm = (text) => String(text ?? '').toLocaleLowerCase('tr-TR').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ı/g, 'i');
+
+async function searchPhoton(query, limit, near) {
+  const bias = near ? `&lat=${near.lat.toFixed(4)}&lon=${near.lon.toFixed(4)}&location_bias_scale=0.5` : '';
+  const data = await fetchJson(`${PHOTON_ENDPOINT}?q=${encodeURIComponent(query)}&limit=${limit * 2}&bbox=25.6,35.8,44.9,42.2${bias}`);
+  return (data.features ?? [])
+    .filter((f) => (f.properties?.countrycode ?? 'TR') === 'TR')
+    .map((f) => {
+      const p = f.properties ?? {};
+      const street = [p.street, p.housenumber].filter(Boolean).join(' ');
+      const title = p.name ?? street ?? '';
+      const subtitle = [p.name && street ? street : null, p.district ?? p.locality, p.city ?? p.county, p.state]
+        .filter((x, i, arr) => x && x !== title && arr.indexOf(x) === i).join(', ');
+      return { title, subtitle, lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0], source: 'photon' };
+    })
+    .filter((r) => r.title);
+}
+
+async function searchNominatim(query, limit, near) {
+  const view = near ? `&viewbox=${(near.lon - 1.5).toFixed(3)},${(near.lat + 1.2).toFixed(3)},${(near.lon + 1.5).toFixed(3)},${(near.lat - 1.2).toFixed(3)}` : '';
+  const data = await fetchJson(`${NOMINATIM_SEARCH_ENDPOINT}?format=jsonv2&q=${encodeURIComponent(query)}&countrycodes=tr&limit=${limit}&accept-language=tr&dedupe=1${view}`, 6000);
+  return data.map((r) => {
+    const parts = String(r.display_name ?? '').split(',').map((x) => x.trim());
+    return { title: r.name || parts[0] || '', subtitle: parts.slice(1, 4).join(', '), lat: parseFloat(r.lat), lon: parseFloat(r.lon), source: 'nominatim' };
+  });
+}
 
 /**
- * Verilen metne uyan adres/yer önerilerini getirir - Türkiye ile sınırlı,
- * en alakalı sonuçlar önce gelir (Nominatim'in kendi sıralaması).
- * @param {string} query - En az 3 karakter olmalı (kısa sorgular çok gürültülü sonuç verir).
+ * Metne uyan yer/adres önerileri. İki kaynak PARALEL sorgulanır (Photon + Nominatim), birleştirilir,
+ * tekrarlar atılır ve sonuçlar (1) yazılan metne uyuma, (2) bulunduğun konuma yakınlığa göre sıralanır.
+ * Biri yanıt vermezse diğeri sonucu taşır.
+ * @param {string} query - En az 2 karakter.
  * @param {number} [limit=5]
+ * @param {{lat:number, lon:number}|null} [nearOverride] - Verilmezse son GPS konumu kullanılır.
  * @returns {Promise<AddressSuggestion[]>}
  */
-export async function searchAddress(query, limit = 5) {
+export async function searchAddress(query, limit = 5, nearOverride = null) {
   const trimmed = query.trim();
-  if (trimmed.length < 3) return [];
+  if (trimmed.length < 2) return [];
+  const pos = getLastPosition();
+  const near = nearOverride ?? (pos ? { lat: pos.latitude, lon: pos.longitude } : null);
 
-  try {
-    const url = `${NOMINATIM_SEARCH_ENDPOINT}?format=jsonv2&q=${encodeURIComponent(trimmed)}`
-      + `&countrycodes=tr&limit=${limit}&accept-language=tr`;
+  const settled = await Promise.allSettled([searchPhoton(trimmed, limit, near), searchNominatim(trimmed, limit, near)]);
+  const all = settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
+  if (settled.every((r) => r.status === 'rejected')) logWarn('forward-geocode', `Adres araması başarısız: "${trimmed}"`, settled[0].reason);
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 6000);
-    let response;
-    try {
-      response = await fetch(url, { signal: controller.signal });
-    } finally {
-      clearTimeout(timeout);
-    }
-
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-
-    const results = await response.json();
-    return results.map((r) => ({
-      label: r.display_name,
-      lat: parseFloat(r.lat),
-      lon: parseFloat(r.lon),
-    }));
-  } catch (error) {
-    logWarn('forward-geocode', `Adres araması başarısız: "${trimmed}"`, error);
-    return [];
+  const q = norm(trimmed);
+  const tokens = q.split(/\s+/).filter(Boolean);
+  const seen = new Set();
+  const scored = [];
+  for (const r of all) {
+    if (!Number.isFinite(r.lat) || !Number.isFinite(r.lon)) continue;
+    const key = `${norm(r.title)}|${r.lat.toFixed(3)}|${r.lon.toFixed(3)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const name = norm(r.title);
+    const full = norm(`${r.title} ${r.subtitle}`);
+    let rel = 0;
+    if (name === q) rel = 3;
+    else if (name.startsWith(q)) rel = 2.5;
+    else if (tokens.length && tokens.every((t) => full.includes(t))) rel = 2;
+    else if (tokens.some((t) => full.includes(t))) rel = 1;
+    const distanceKm = near ? haversineDistanceKm(near.lat, near.lon, r.lat, r.lon) : null;
+    const score = rel * 100 - (distanceKm === null ? 0 : Math.min(distanceKm, 800) / 6);
+    scored.push({ score, item: { label: [r.title, r.subtitle].filter(Boolean).join(', '), title: r.title, subtitle: r.subtitle, lat: r.lat, lon: r.lon, distanceKm } });
   }
+  return scored.sort((a, b) => b.score - a.score).slice(0, limit).map((x) => x.item);
 }

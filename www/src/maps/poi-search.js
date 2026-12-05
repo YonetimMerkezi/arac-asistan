@@ -13,7 +13,7 @@ import { queryNearbyTaggedNodes } from './overpass-client.js';
 import { haversineDistanceKm } from '../trip/geo-utils.js';
 import { listCachedPoisByCategory } from './offline-region-store.js';
 
-/** @typedef {'parking'|'fuel'|'service'|'hospital'} PoiCategory */
+/** @typedef {'parking'|'fuel'|'service'|'hospital'|'pharmacy'|'market'|'restaurant'|'cafe'} PoiCategory */
 
 /** @type {Record<PoiCategory, [string, string]>} Kategori -> [Overpass etiket anahtarı, değeri]. */
 const CATEGORY_TAGS = {
@@ -21,6 +21,10 @@ const CATEGORY_TAGS = {
   fuel: ['amenity', 'fuel'],
   service: ['shop', 'car_repair'],
   hospital: ['amenity', 'hospital'],
+  pharmacy: ['amenity', 'pharmacy'],
+  market: ['shop', 'supermarket'],
+  restaurant: ['amenity', 'restaurant'],
+  cafe: ['amenity', 'cafe'],
 };
 
 /**
@@ -114,6 +118,10 @@ function defaultNameFor(category) {
     fuel: 'Akaryakıt İstasyonu',
     service: 'Oto Servis',
     hospital: 'Hastane',
+    pharmacy: 'Eczane',
+    market: 'Market',
+    restaurant: 'Restoran',
+    cafe: 'Kafe',
   };
   return names[category] ?? 'Bilinmeyen Konum';
 }
