@@ -10,7 +10,7 @@
 import L from 'leaflet';
 import { onPosition, getLastPosition, ensureGpsTracking } from '../core/gps-tracker.js';
 import { onViewChange } from '../core/view-router.js';
-import { findNearbyPoi } from '../maps/poi-search.js';
+import { findNearbyPoi, findNearbyPlaces } from '../maps/poi-search.js';
 import { reverseGeocodeIlIlce } from '../maps/reverse-geocode.js';
 import { getFuelPrices } from '../maps/fuel-price-service.js';
 import { bindFullscreenToggle, bindSatelliteToggle, renderVehicleMarker } from './navigation-map-overlay.js';
@@ -195,10 +195,10 @@ function bindPoiButtons(container) {
       if (category === 'fuel') {
         results = await findNearbyPoi('fuel', current.latitude, current.longitude, FUEL_SEARCH_RADIUS_M);
       } else {
-        results = await findNearbyPoi(category, current.latitude, current.longitude, 7000);
+        results = await findNearbyPlaces(category, current.latitude, current.longitude, 7000);
         if (results.length === 0) {
           if (statusEl) statusEl.textContent = 'Yakında bulunamadı, arama genişletiliyor...';
-          results = await findNearbyPoi(category, current.latitude, current.longitude, 20000);
+          results = await findNearbyPlaces(category, current.latitude, current.longitude, 20000);
         }
       }
 

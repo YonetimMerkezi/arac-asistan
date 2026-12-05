@@ -18,7 +18,7 @@
 
 import maplibregl from 'maplibre-gl';
 import { searchAddress } from '../maps/forward-geocode.js';
-import { findNearbyPoi } from '../maps/poi-search.js';
+import { findNearbyPlaces } from '../maps/poi-search.js';
 import { getDrivingRoute } from '../maps/route-service.js';
 import { onPosition, getLastPosition, getStoredPosition } from '../core/gps-tracker.js';
 import { preloadLimitsAround, findLimitAt, signsAlongRoute, defaultLimitForRoadClass } from '../maps/speed-limit-service.js';
@@ -1101,7 +1101,7 @@ function onPositionUpdate(pos) {
 const RECENTS_KEY = 'sda.nav.recents';
 const QUICK_CATEGORIES = [
   ['fuel', '⛽ Benzinlik'], ['pharmacy', '💊 Eczane'], ['market', '🛒 Market'], ['restaurant', '🍴 Restoran'],
-  ['cafe', '☕ Kafe'], ['hospital', '🏥 Hastane'], ['parking', '🅿 Otopark'], ['service', '🔧 Servis'],
+  ['cafe', '☕ Kafe'], ['mall', '🏬 AVM'], ['hospital', '🏥 Hastane'], ['parking', '🅿 Otopark'], ['service', '🔧 Servis'],
 ];
 
 function loadRecents() {
@@ -1154,7 +1154,7 @@ async function searchCategory(category) {
   if (!pos) { msg('Konum alınamadı; yakındaki yerler için konumun gerekiyor.'); return; }
   renderSuggestions([], { chips: true, heading: 'Yakındakiler aranıyor…' });
   try {
-    const found = await findNearbyPoi(category, pos.latitude, pos.longitude, 7000);
+    const found = await findNearbyPlaces(category, pos.latitude, pos.longitude, 8000);
     const items = found.slice(0, 8).map((p) => ({ title: p.name, subtitle: p.brand && p.brand !== p.name ? p.brand : '', lat: p.lat, lon: p.lon, distanceKm: p.distanceKm }));
     renderSuggestions(items, { chips: true, heading: items.length ? 'Yakındakiler (en yakın önce)' : 'Yakında sonuç bulunamadı' });
   } catch (error) {
@@ -1163,10 +1163,33 @@ async function searchCategory(category) {
   }
 }
 
+/** Yazılan metin bir yer türünü anlatıyorsa ("market", "lokanta", "avm", "park yeri"...) o türün yakındakilerini göster. */
+const CATEGORY_WORDS = [
+  ['market', ['market', 'supermarket', 'süpermarket', 'bakkal', 'migros', 'bim', 'a101', 'şok', 'carrefour']],
+  ['restaurant', ['restoran', 'restaurant', 'lokanta', 'yemek', 'kebap', 'pide', 'lahmacun', 'döner']],
+  ['mall', ['avm', 'alışveriş merkezi', 'alisveris merkezi', 'alışveriş', 'mall']],
+  ['parking', ['otopark', 'park yeri', 'park', 'parking']],
+  ['fuel', ['benzin', 'benzinlik', 'akaryakıt', 'akaryakit', 'petrol', 'istasyon', 'yakıt']],
+  ['pharmacy', ['eczane']],
+  ['cafe', ['kafe', 'cafe', 'kahve']],
+  ['hospital', ['hastane', 'acil', 'sağlık ocağı']],
+  ['service', ['servis', 'oto servis', 'tamirci', 'lastikçi']],
+];
+
+function detectCategory(query) {
+  const q = query.toLocaleLowerCase('tr-TR').trim();
+  for (const [category, words] of CATEGORY_WORDS) {
+    if (words.some((w) => q === w || (q.length >= 3 && w.startsWith(q)))) return category;
+  }
+  return null;
+}
+
 function search(query) {
   const seq = ++S.searchSeq;
   clearTimeout(S.searchTimer);
   if (!query || query.length < 2) { if (!query) showIdleSuggestions(); else show('ndv-suggestions', 'none'); return; }
+  const category = detectCategory(query);
+  if (category) { S.searchTimer = setTimeout(() => void searchCategory(category), 250); return; }
   S.searchTimer = setTimeout(async () => {
     try {
       const results = await searchAddress(query, 6);

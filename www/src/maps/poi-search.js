@@ -13,7 +13,7 @@ import { queryNearbyTaggedNodes } from './overpass-client.js';
 import { haversineDistanceKm } from '../trip/geo-utils.js';
 import { listCachedPoisByCategory } from './offline-region-store.js';
 
-/** @typedef {'parking'|'fuel'|'service'|'hospital'|'pharmacy'|'market'|'restaurant'|'cafe'} PoiCategory */
+/** @typedef {'parking'|'fuel'|'service'|'hospital'|'pharmacy'|'market'|'restaurant'|'cafe'|'mall'} PoiCategory */
 
 /** @type {Record<PoiCategory, [string, string]>} Kategori -> [Overpass etiket anahtarı, değeri]. */
 const CATEGORY_TAGS = {
@@ -25,6 +25,7 @@ const CATEGORY_TAGS = {
   market: ['shop', 'supermarket'],
   restaurant: ['amenity', 'restaurant'],
   cafe: ['amenity', 'cafe'],
+  mall: ['shop', 'mall'],
 };
 
 /**
@@ -122,6 +123,80 @@ function defaultNameFor(category) {
     market: 'Market',
     restaurant: 'Restoran',
     cafe: 'Kafe',
+    mall: 'AVM',
   };
   return names[category] ?? 'Bilinmeyen Konum';
+}
+
+
+/** Photon (osm_tag süzgeci) ve Nominatim (sınırlı görünüm kutusu) için kategori karşılıkları. */
+const ALT_SOURCE_TERMS = {
+  fuel: ['amenity:fuel', 'benzin istasyonu'],
+  parking: ['amenity:parking', 'otopark'],
+  service: ['shop:car_repair', 'oto servis'],
+  hospital: ['amenity:hospital', 'hastane'],
+  pharmacy: ['amenity:pharmacy', 'eczane'],
+  market: ['shop:supermarket', 'market'],
+  restaurant: ['amenity:restaurant', 'restoran'],
+  cafe: ['amenity:cafe', 'kafe'],
+  mall: ['shop:mall', 'avm alışveriş merkezi'],
+};
+
+async function fetchJsonTimed(url, ms = 5000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return await response.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function photonCategory(category, lat, lon) {
+  const [tag, term] = ALT_SOURCE_TERMS[category];
+  const data = await fetchJsonTimed(`https://photon.komoot.io/api/?q=${encodeURIComponent(term)}&osm_tag=${encodeURIComponent(tag)}&lat=${lat.toFixed(4)}&lon=${lon.toFixed(4)}&location_bias_scale=1&limit=20`);
+  return (data.features ?? [])
+    .filter((f) => (f.properties?.countrycode ?? 'TR') === 'TR' && f.properties?.name)
+    .map((f) => ({ id: f.properties.osm_id ?? null, name: f.properties.name, brand: null, lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0] }));
+}
+
+async function nominatimCategory(category, lat, lon, radiusMeters) {
+  const [, term] = ALT_SOURCE_TERMS[category];
+  const dLat = radiusMeters / 110540;
+  const dLon = radiusMeters / (111320 * Math.cos((lat * Math.PI) / 180));
+  const box = `${(lon - dLon).toFixed(4)},${(lat + dLat).toFixed(4)},${(lon + dLon).toFixed(4)},${(lat - dLat).toFixed(4)}`;
+  const data = await fetchJsonTimed(`https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(term)}&viewbox=${box}&bounded=1&limit=25&accept-language=tr&countrycodes=tr`, 6000);
+  return data.map((r) => ({ id: r.osm_id ?? null, name: r.name || String(r.display_name ?? '').split(',')[0], brand: null, lat: parseFloat(r.lat), lon: parseFloat(r.lon) }));
+}
+
+/**
+ * Kategoriye göre yakındaki yerler - ÜÇ kaynak paralel: Overpass (OSM etiketi), Photon, Nominatim.
+ * Biri hata verir/boş dönerse diğerleri sonucu taşır; sonuçlar birleştirilip tekrarlar atılır, yakından uzağa sıralanır.
+ * @param {PoiCategory} category
+ * @param {number} lat
+ * @param {number} lon
+ * @param {number} [radiusMeters=8000]
+ * @returns {Promise<PoiResult[]>}
+ */
+export async function findNearbyPlaces(category, lat, lon, radiusMeters = 8000) {
+  if (!ALT_SOURCE_TERMS[category]) return [];
+  const settled = await Promise.allSettled([
+    findNearbyPoi(category, lat, lon, radiusMeters),
+    photonCategory(category, lat, lon),
+    nominatimCategory(category, lat, lon, radiusMeters),
+  ]);
+  const merged = [];
+  for (const r of settled) {
+    if (r.status !== 'fulfilled') continue;
+    for (const p of r.value) {
+      if (!Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
+      const distanceKm = p.distanceKm ?? haversineDistanceKm(lat, lon, p.lat, p.lon);
+      if (distanceKm > (radiusMeters / 1000) * 1.3) continue;
+      const dup = merged.some((m) => Math.abs(m.lat - p.lat) < 0.0006 && Math.abs(m.lon - p.lon) < 0.0006 && (m.name === p.name || haversineDistanceKm(m.lat, m.lon, p.lat, p.lon) < 0.03));
+      if (!dup) merged.push({ ...p, distanceKm });
+    }
+  }
+  return merged.sort((a, b) => a.distanceKm - b.distanceKm);
 }
