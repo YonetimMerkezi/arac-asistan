@@ -477,7 +477,20 @@ function setFollow(value) {
 }
 
 async function onMapClick(event) {
-  if (!S.pendingFavorite) { if (!S.navActive) void dropPin(event.lngLat.lat, event.lngLat.lng); return; }
+  if (!S.pendingFavorite) { if (S.navActive) return;
+    // Bir etikete (mekân adı) dokunulduysa onun adı ve konumu alınır
+    let hit = null;
+    try {
+      const { x, y } = event.point;
+      const layers = S.map.getStyle().layers.filter((l) => l.type === 'symbol').map((l) => l.id);
+      hit = S.map.queryRenderedFeatures([[x - 14, y - 14], [x + 14, y + 14]], { layers }).find((f) => (f.properties?.['name:tr'] || f.properties?.name) && f.geometry?.type === 'Point') || null;
+    } catch { /* etiket bulunamadı: düz nokta */ }
+    if (hit) {
+      const [flon, flat] = hit.geometry.coordinates;
+      void dropPin(flat, flon, hit.properties['name:tr'] || hit.properties.name);
+    } else void dropPin(event.lngLat.lat, event.lngLat.lng);
+    return;
+  }
   const id = S.pendingFavorite;
   const label = id === 'home' ? 'Ev' : 'İş';
   S.pendingFavorite = null;
@@ -499,7 +512,7 @@ function closePin() {
 }
 
 /** Dokunulan noktaya işaret koyar; ad (adres), rota ve favori düğmelerini gösteren kart açar. */
-async function dropPin(lat, lon) {
+async function dropPin(lat, lon, knownName = '') {
   if (!S.map) return;
   S.pinMarker?.remove();
   const node = document.createElement('div');
@@ -509,7 +522,7 @@ async function dropPin(lat, lon) {
   const card = el('ndv-pin-card');
   if (!card) return;
   const seq = (S.pinSeq = (S.pinSeq || 0) + 1);
-  card.innerHTML = `<input id="ndv-pin-name" type="text" value="Seçilen nokta" aria-label="Yer adı"><small id="ndv-pin-addr">Adres aranıyor…</small>
+  card.innerHTML = `<input id="ndv-pin-name" type="text" value="${escapeHtml(knownName || 'Seçilen nokta')}" aria-label="Yer adı"><small id="ndv-pin-addr">Adres aranıyor…</small>
     <div class="ndv-pin-row"><button class="go" data-pin="route" type="button">Rota</button><button data-pin="fav" type="button">★ Favori</button><button data-pin="home" type="button">⌂ Ev</button><button data-pin="work" type="button">▣ İş</button><button class="x" data-pin="close" type="button" aria-label="Kapat">×</button></div>`;
   show('ndv-pin-card', 'flex');
   card.onclick = async (e) => {
@@ -532,7 +545,7 @@ async function dropPin(lat, lon) {
     const road = [a.road, a.house_number].filter(Boolean).join(' ');
     const name = j.name || road || a.neighbourhood || a.suburb || 'Seçilen nokta';
     const area = [a.neighbourhood || a.suburb, a.town || a.city_district || a.county, a.city || a.province].filter(Boolean).join(', ');
-    if (el('ndv-pin-name')) el('ndv-pin-name').value = name;
+    if (el('ndv-pin-name') && !knownName) el('ndv-pin-name').value = name;
     if (el('ndv-pin-addr')) el('ndv-pin-addr').textContent = [road && road !== name ? road : '', area].filter(Boolean).join(' · ') || 'Adres bulunamadı';
   } catch {
     if (seq === S.pinSeq && el('ndv-pin-addr')) el('ndv-pin-addr').textContent = 'Adres alınamadı; adı elle yazabilirsin.';
