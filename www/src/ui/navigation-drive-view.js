@@ -1314,6 +1314,17 @@ async function optimizeStops() {
   await routeTo(S.dest, { optimize: true });
 }
 
+/** Rotanın tamamını (şu anki, küçülmüş) harita penceresine sığdırır; hız/limit rozetleri ve sağ düğmeler için boşluk bırakır. */
+function fitRouteInView(duration) {
+  if (!S.map || !S.coords?.length) return;
+  S.map.resize();
+  const bounds = new maplibregl.LngLatBounds();
+  S.coords.forEach(([lat, lon]) => bounds.extend([lon, lat]));
+  const pos = S.lastPos || getLastPosition();
+  if (pos) bounds.extend([pos.longitude, pos.latitude]);
+  S.map.fitBounds(bounds, { padding: { top: 120, bottom: 50, left: 50, right: 80 }, duration, maxZoom: 16 });
+}
+
 async function routeTo(dest, { optimize = false } = {}) {
   const from = S.lastPos || getLastPosition();
   if (!from) { msg('Konum henüz alınamadı.'); return; }
@@ -1337,13 +1348,12 @@ async function routeTo(dest, { optimize = false } = {}) {
     show('ndv-action-row', 'flex');
     msg(S.alts.length > 1 ? 'Rota hazır. Alternatiflerden birini seçebilir ya da başlatabilirsiniz.' : 'Rota hazır. Başlatmak için dokunun.');
 
-    // Rotanın tamamı görünsün
+    // Rotanın tamamı görünsün: paneller açılınca harita penceresi küçülür, bu yüzden boyut oturduktan sonra sığdırılır.
     setFollow(false);
-    const bounds = new maplibregl.LngLatBounds();
-    S.coords.forEach(([lat, lon]) => bounds.extend([lon, lat]));
     S.map.easeTo({ pitch: 0, bearing: 0, duration: 0 });
     S.camPitch = null;
-    S.map.fitBounds(bounds, { padding: { top: 90, bottom: 60, left: 40, right: 40 }, duration: 900, maxZoom: 16 });
+    fitRouteInView(900);
+    [350, 900].forEach((t) => setTimeout(() => { if (!S.follow && !S.navActive && S.dest === dest) fitRouteInView(300); }, t));
     void preloadRouteLimits(S.coords);
   } catch (error) {
     logWarn('navigation', 'Rota hesaplanamadı', error);
