@@ -15,6 +15,7 @@
 import { logWarn } from '../core/logger.js';
 import { getLastPosition } from '../core/gps-tracker.js';
 import { googleTextSearch, hasGooglePlaces } from './google-places.js';
+import { tomtomSearch, hasTomTom } from './tomtom-places.js';
 import { runOverpassQuery } from './overpass-client.js';
 import { haversineDistanceKm } from '../trip/geo-utils.js';
 
@@ -111,7 +112,7 @@ export async function searchAddress(query, limit = 5, nearOverride = null) {
   const pos = getLastPosition();
   const near = nearOverride ?? (pos ? { lat: pos.latitude, lon: pos.longitude } : null);
 
-  const settled = await Promise.allSettled([searchPhoton(trimmed, limit, near), searchNominatim(trimmed, limit, near), searchOverpassNamed(trimmed, near), hasGooglePlaces() ? googleTextSearch(trimmed, near, 8).then((rs) => rs.map((r) => ({ ...r, source: 'google' }))) : Promise.resolve([])]);
+  const settled = await Promise.allSettled([searchPhoton(trimmed, limit, near), searchNominatim(trimmed, limit, near), searchOverpassNamed(trimmed, near), hasGooglePlaces() ? googleTextSearch(trimmed, near, 8).then((rs) => rs.map((r) => ({ ...r, source: 'google' }))) : Promise.resolve([]), hasTomTom() ? tomtomSearch(trimmed, near, 8).then((rs) => rs.map((r) => ({ ...r, source: 'tomtom' }))) : Promise.resolve([])]);
   const all = [...searchRecents(trimmed), ...settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : []))];
   if (settled.slice(0, 2).every((r) => r.status === 'rejected')) logWarn('forward-geocode', `Adres araması başarısız: "${trimmed}"`, settled[0].reason);
 
@@ -132,7 +133,7 @@ export async function searchAddress(query, limit = 5, nearOverride = null) {
     else if (tokens.length && tokens.every((t) => full.includes(t))) rel = 2;
     else if (tokens.some((t) => full.includes(t))) rel = 1;
     const distanceKm = near ? haversineDistanceKm(near.lat, near.lon, r.lat, r.lon) : null;
-    const score = rel * 100 - (distanceKm === null ? 0 : Math.min(distanceKm, 800) / 6) + (r.source === 'recent' ? 25 : 0) + (r.source === 'google' ? 40 : 0);
+    const score = rel * 100 - (distanceKm === null ? 0 : Math.min(distanceKm, 800) / 6) + (r.source === 'recent' ? 25 : 0) + (r.source === 'google' ? 40 : 0) + (r.source === 'tomtom' ? 30 : 0);
     scored.push({ score, item: { label: [r.title, r.subtitle].filter(Boolean).join(', '), title: r.title, subtitle: r.subtitle, lat: r.lat, lon: r.lon, distanceKm } });
   }
   return scored.sort((a, b) => b.score - a.score).slice(0, limit).map((x) => x.item);

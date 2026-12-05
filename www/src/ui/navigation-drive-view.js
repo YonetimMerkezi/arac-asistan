@@ -18,6 +18,7 @@
 
 import maplibregl from 'maplibre-gl';
 import { searchAddress } from '../maps/forward-geocode.js';
+import { Browser } from '@capacitor/browser';
 import { hasGooglePlaces } from '../maps/google-places.js';
 import { findNearbyPlaces } from '../maps/poi-search.js';
 import { getDrivingRoute } from '../maps/route-service.js';
@@ -1129,14 +1130,19 @@ async function chooseDestination(x) {
 }
 
 /** Öneri kutusunu çizer: isteğe bağlı kategori düğmeleri + sonuç satırları (ad, ek bilgi, uzaklık). */
-function renderSuggestions(items, { chips = false, heading = '' } = {}) {
+function renderSuggestions(items, { chips = false, heading = '', googleQuery = '' } = {}) {
   const box = el('ndv-suggestions');
   if (!box) return;
   const chipsHtml = chips ? `<div class="ndv-chips">${QUICK_CATEGORIES.map(([id, text]) => `<button type="button" class="ndv-chip" data-cat="${id}">${text}</button>`).join('')}</div>` : '';
   const head = heading ? `<div class="ndv-sug-head">${escapeHtml(heading)}</div>` : '';
   const rows = items.map((x, i) => `<button type="button" class="ndv-sug" data-i="${i}"><span><b>${escapeHtml(x.title)}</b>${x.subtitle ? `<small>${escapeHtml(x.subtitle)}</small>` : ''}</span>${x.distanceKm !== null && x.distanceKm !== undefined ? `<em>${formatKm(x.distanceKm)}</em>` : ''}</button>`).join('');
-  if (!chipsHtml && !rows) { show('ndv-suggestions', 'none'); return; }
-  box.innerHTML = chipsHtml + head + rows;
+  const gmaps = googleQuery ? `<button type="button" class="ndv-sug ndv-gmaps"><span><b>Google Haritalar'da ara</b><small>"${escapeHtml(googleQuery)}" için Google'da arat, rotayı oradan aç</small></span></button>` : '';
+  if (!chipsHtml && !rows && !gmaps) { show('ndv-suggestions', 'none'); return; }
+  box.innerHTML = chipsHtml + head + rows + gmaps;
+  box.querySelector('.ndv-gmaps')?.addEventListener('click', () => {
+    const p = S.lastPos || getLastPosition();
+    void Browser.open({ url: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(googleQuery)}${p ? `&center=${p.latitude},${p.longitude}` : ''}` });
+  });
   show('ndv-suggestions', 'block');
   box.querySelectorAll('.ndv-sug').forEach((button) => { button.onclick = () => void chooseDestination(items[Number(button.dataset.i)]); });
   box.querySelectorAll('.ndv-chip').forEach((chip) => { chip.onclick = () => void searchCategory(chip.dataset.cat); });
@@ -1195,7 +1201,7 @@ function search(query) {
     try {
       const results = await searchAddress(query, 6);
       if (seq !== S.searchSeq) return;
-      renderSuggestions(results);
+      renderSuggestions(results, { googleQuery: query });
     } catch (error) {
       logWarn('navigation', 'Adres araması başarısız', error);
     }

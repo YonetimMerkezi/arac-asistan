@@ -9,6 +9,7 @@
  * ---------------------------------------------------------------------------
  */
 
+import { tomtomNearby, hasTomTom } from './tomtom-places.js';
 import { googleNearby, hasGooglePlaces } from './google-places.js';
 import { queryNearbyTaggedNodes } from './overpass-client.js';
 import { haversineDistanceKm } from '../trip/geo-utils.js';
@@ -193,6 +194,7 @@ export async function findNearbyPlaces(category, lat, lon, radiusMeters = 8000) 
     findNearbyPoi(category, lat, lon, radiusMeters),
     photonCategory(category, lat, lon),
     nominatimCategory(category, lat, lon, radiusMeters),
+    hasTomTom() ? tomtomNearby(ALT_SOURCE_TERMS[category][1], lat, lon, radiusMeters).then((rs) => rs.map((r) => ({ id: r.id, name: r.title, brand: null, lat: r.lat, lon: r.lon }))) : Promise.resolve([]),
     hasGooglePlaces() ? googleNearby(GOOGLE_TYPES[category], lat, lon, radiusMeters).then((rs) => rs.map((r) => ({ id: r.id, name: r.title, brand: null, lat: r.lat, lon: r.lon }))) : Promise.resolve([]),
   ]);
   const merged = [];
