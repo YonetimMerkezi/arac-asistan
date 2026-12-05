@@ -125,6 +125,18 @@ const setText = (id, value) => { const n = el(id); if (n) n.textContent = value 
 const show = (id, display) => { const n = el(id); if (n) n.style.display = display; };
 const msg = (text) => setText('ndv-msg', text);
 
+/** Tam ekran navigasyonda da görünen kısa uyarı şeridi (msg tam ekranda gizli kalıyordu). */
+function banner(text, ms = 4000) {
+  msg(text);
+  const node = el('ndv-banner');
+  if (!node) return;
+  clearTimeout(S.bannerTimer);
+  node.textContent = text;
+  node.style.display = 'block';
+  if (ms) S.bannerTimer = setTimeout(() => { node.style.display = 'none'; }, ms);
+}
+const hideBanner = () => { clearTimeout(S.bannerTimer); const n = el('ndv-banner'); if (n) n.style.display = 'none'; };
+
 /* ------------------------------------------------------------------ yardımcılar */
 
 function haversineM(lat1, lon1, lat2, lon2) {
@@ -201,6 +213,7 @@ function ensureLayout() {
       </div>
       <div id="ndv-camera-badge">● Radar</div>
       <button id="ndv-follow-btn" type="button" aria-label="Konuma dön">◎</button>
+      <div id="ndv-banner" style="display:none"></div>
       <div id="ndv-fuel-filter" style="display:none"></div>
       <div id="ndv-pin-card" style="display:none"></div>
       <button id="ndv-fuel-btn" type="button" aria-label="Benzinlikler">⛽</button>
@@ -269,6 +282,7 @@ function injectCss() {
 #ndv-fuel-btn.active{outline:3px solid #FFD54A}
 .ndv-fuel-price{position:absolute;left:50%;top:-30px;transform:translateX(-50%);padding:2px 6px;border-radius:8px;background:#FFD54A;color:#1c1500;font-size:11px;font-weight:900;border:1.5px solid #1c1500;white-space:nowrap;text-align:center;line-height:1.15;z-index:2}
 .ndv-fuel-price span{display:block;font-size:10px}
+#ndv-banner{position:absolute;left:10px;right:66px;bottom:84px;z-index:21;padding:10px 12px;border-radius:12px;background:#FFD54A;color:#1c1500;font-size:14px;font-weight:800;box-shadow:0 6px 18px #0007}
 #ndv-fuel-filter{position:absolute;left:10px;right:66px;top:100px;z-index:14;gap:6px;overflow-x:auto;padding-bottom:2px}
 #ndv-fuel-filter button{flex:0 0 auto;padding:6px 11px;border:0;border-radius:14px;background:#0e1118e6;color:#e6eaf1;font-size:12px;font-weight:800}
 #ndv-fuel-filter button.on{background:#FFD54A;color:#1c1500}
@@ -1218,29 +1232,41 @@ async function reroute() {
   if (!S.dest || S.rerouteBusy || Date.now() - S.lastRerouteAt < REROUTE_COOLDOWN_MS) return;
   S.rerouteBusy = true;
   S.lastRerouteAt = Date.now();
-  msg('Rotadan çıktınız. Yeni rota hesaplanıyor…');
-  say('Rota yeniden hesaplanıyor.');
+  banner('Rotadan çıktınız. Yeni rota hesaplanıyor…', 0);
+  if (!S.rerouteSpoken || Date.now() - S.rerouteSpoken > 15000) say('Rota yeniden hesaplanıyor.');
+  S.rerouteSpoken = Date.now();
   const wasActive = S.navActive;
+  logInfo('navigation', 'Yeniden rota başladı');
   try {
-    // Yanıt gelene kadar araç ilerler: rotayı ~2 sn ilerideki tahmini noktadan başlat.
-    const cur = S.lastPos;
-    const ahead = Math.min(60, ((cur.speedKmh || 0) / 3.6) * 2);
-    const rad = (S.heading * Math.PI) / 180;
-    const from = S.headingKnown && ahead > 5
-      ? { latitude: cur.latitude + (ahead * Math.cos(rad)) / 110540, longitude: cur.longitude + (ahead * Math.sin(rad)) / (111320 * Math.cos((cur.latitude * Math.PI) / 180)) }
-      : cur;
-    const routes = await getDrivingRoute({ lat: from.latitude, lon: from.longitude }, { lat: S.dest.lat, lon: S.dest.lon }, { destinationLabel: S.dest.label, cache: false, fast: true });
+    let routes = null;
+    // En fazla 3 deneme: önce ~2 sn ilerideki tahmini noktadan, olmazsa doğrudan şu anki konumdan.
+    for (let attempt = 0; attempt < 3 && !routes?.length; attempt++) {
+      const cur = S.lastPos;
+      const ahead = attempt === 0 ? Math.min(60, ((cur.speedKmh || 0) / 3.6) * 2) : 0;
+      const rad = (S.heading * Math.PI) / 180;
+      const from = S.headingKnown && ahead > 5
+        ? { latitude: cur.latitude + (ahead * Math.cos(rad)) / 110540, longitude: cur.longitude + (ahead * Math.sin(rad)) / (111320 * Math.cos((cur.latitude * Math.PI) / 180)) }
+        : cur;
+      routes = await getDrivingRoute({ lat: from.latitude, lon: from.longitude }, { lat: S.dest.lat, lon: S.dest.lon }, { destinationLabel: S.dest.label, cache: false, fast: true });
+      if (!routes?.length && attempt < 2) await new Promise((r) => setTimeout(r, 800));
+    }
     if (routes?.length) {
       buildRouteData(routes[0]);
+      S.routeDrawnProgress = -1;
       updateRouteLine();
       clearSigns();
       void preloadRouteLimits(S.coords);
       if (wasActive) setFollow(true);
+      logInfo('navigation', `Yeniden rota hazır: ${routes[0].distanceKm.toFixed(1)} km`);
+      banner('Yeni rota hazır.', 2500);
     } else {
-      msg('Yeni rota bulunamadı.');
+      logWarn('navigation', 'Yeniden rota: 3 denemede de rota alınamadı');
+      banner('Rota alınamadı (internet bağlantısı?). Tekrar deneniyor…', 6000);
+      S.lastRerouteAt = Date.now() - REROUTE_COOLDOWN_MS + 4000; // ~4 sn sonra yeniden dene
     }
   } catch (error) {
     logWarn('navigation', 'Yeniden rota hesaplanamadı', error);
+    banner('Yeni rota hesaplanamadı. Tekrar deneniyor…', 5000);
   } finally {
     S.rerouteBusy = false;
   }
