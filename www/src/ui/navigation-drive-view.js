@@ -30,6 +30,8 @@ import { estimateLitersPerHour, estimateLitersPer100Km } from '../fuel/instant-c
 import { onViewChange } from '../core/view-router.js';
 import { openGoogleMapsNavigation } from '../core/app-launcher.js';
 import { getFavoriteLocation, setFavoriteLocation, listFavoriteLocations, removeFavoriteLocation } from '../maps/favorites-store.js';
+import { getFuelStationCache, onFuelStationCacheUpdate, forceRefreshFuelStationCache } from '../maps/fuel-station-cache.js';
+import { matchStationByName } from '../maps/fuel-price-service.js';
 import { speak, clearSpeechQueue } from '../voice/tts.js';
 import { logInfo, logWarn } from '../core/logger.js';
 
@@ -197,6 +199,7 @@ function ensureLayout() {
       <div id="ndv-camera-badge">● Radar</div>
       <button id="ndv-follow-btn" type="button" aria-label="Konuma dön">◎</button>
       <div id="ndv-pin-card" style="display:none"></div>
+      <button id="ndv-fuel-btn" type="button" aria-label="Benzinlikler">⛽</button>
       <button id="ndv-sat-btn" type="button" aria-label="Uydu görünümü">🛰</button>
       <button id="ndv-voice-btn" type="button" aria-label="Sesli yönlendirme">🔊</button>
       <button id="ndv-fullscreen-exit" type="button" aria-label="Tam ekrandan çık">×</button>
@@ -253,11 +256,15 @@ function injectCss() {
 #ndv-limit-val{color:#111;font-weight:900;font-size:19px;line-height:1}
 #ndv-limit-est{position:absolute;top:-6px;right:-4px;font-size:13px;font-weight:900;color:#fff;text-shadow:0 0 3px #000,0 0 3px #000}
 #ndv-camera-badge{display:none;position:absolute;right:10px;bottom:120px;z-index:10;background:#dc2626e8;color:#fff;padding:7px 11px;border-radius:10px;font-size:12px;font-weight:800}
-#ndv-follow-btn,#ndv-voice-btn,#ndv-sat-btn{position:absolute;right:10px;z-index:15;width:46px;height:46px;border:0;border-radius:50%;background:#0e1118eb;color:#fff;font-size:21px}
+#ndv-follow-btn,#ndv-voice-btn,#ndv-sat-btn,#ndv-fuel-btn{position:absolute;right:10px;z-index:15;width:46px;height:46px;border:0;border-radius:50%;background:#0e1118eb;color:#fff;font-size:21px}
 #ndv-follow-btn{bottom:10px}
 #ndv-follow-btn.active{outline:3px solid #22c55e}
 #ndv-voice-btn{bottom:64px;font-size:18px}
 #ndv-sat-btn{bottom:118px;font-size:18px}
+#ndv-fuel-btn{bottom:172px;font-size:18px}
+#ndv-fuel-btn.active{outline:3px solid #FFD54A}
+.ndv-fuel-pill{padding:3px 7px;border-radius:9px;background:#FFD54A;color:#1c1500;font-size:12px;font-weight:900;border:2px solid #1c1500;box-shadow:0 2px 5px #0007;white-space:nowrap}
+.ndv-fuel-pill.none{background:#cfd4dc}
 #ndv-pin-card{position:absolute;left:10px;right:66px;bottom:10px;z-index:20;padding:10px;border-radius:14px;background:#0e1118f2;color:#fff;box-shadow:0 8px 24px #0008;display:flex;flex-direction:column;gap:8px}
 #ndv-pin-card input{width:100%;box-sizing:border-box;padding:9px 10px;border-radius:9px;border:1px solid #ffffff30;background:#1b212c;color:#fff;font-size:14px;font-weight:700}
 #ndv-pin-card small{color:#aab1be;font-size:11px}
@@ -501,6 +508,60 @@ async function onMapClick(event) {
   } catch {
     msg(`${label} konumu kaydedilemedi.`);
   }
+}
+
+/* ------------------------------------------------ benzinlikler + fiyatlar */
+
+const fmtPrice = (v) => (Number.isFinite(v) ? `${v.toFixed(2).replace('.', ',')}` : '–');
+
+function clearFuelMarkers() {
+  (S.fuelMarkers || []).forEach((m) => m.remove());
+  S.fuelMarkers = [];
+}
+
+/** Önbellekteki istasyonları fiyat etiketiyle çizer (en yakın 40). Fiyat marka eşleşmesiyle bulunur. */
+function renderFuelMarkers() {
+  clearFuelMarkers();
+  if (!S.fuelOn || !S.map) return;
+  const cache = getFuelStationCache();
+  const stations = (cache.stations ?? []).slice().sort((a, b) => (a.distanceKm ?? 0) - (b.distanceKm ?? 0)).slice(0, 40);
+  stations.forEach((st) => {
+    const price = matchStationByName(cache.prices ?? [], st.brand || st.name);
+    const node = document.createElement('div');
+    node.className = `ndv-fuel-pill${price?.benzin ? '' : ' none'}`;
+    node.textContent = price?.benzin ? `⛽ ${fmtPrice(price.benzin)}` : '⛽';
+    node.onclick = (e) => { e.stopPropagation(); S.markerTapAt = Date.now(); showFuelCard(st, price); };
+    S.fuelMarkers.push(new maplibregl.Marker({ element: node, anchor: 'bottom' }).setLngLat([st.lon, st.lat]).addTo(S.map));
+  });
+  const note = el('ndv-msg');
+  if (note && stations.length === 0) note.textContent = 'İstasyon verisi yükleniyor…';
+}
+
+function toggleFuel() {
+  S.fuelOn = !S.fuelOn;
+  el('ndv-fuel-btn')?.classList.toggle('active', S.fuelOn);
+  if (S.fuelOn) {
+    if (!(getFuelStationCache().stations ?? []).length) { msg('Benzinlikler yükleniyor…'); void forceRefreshFuelStationCache(); }
+    renderFuelMarkers();
+  } else { clearFuelMarkers(); closePin(); }
+}
+
+function showFuelCard(st, price) {
+  const card = el('ndv-pin-card');
+  if (!card) return;
+  const name = st.name || st.brand || 'Benzinlik';
+  const brand = price?.dagitici || st.brand || '';
+  const row = (label, v) => `<div style="flex:1;text-align:center;background:#1b212c;border-radius:9px;padding:6px 2px"><small>${label}</small><div style="font-size:15px;font-weight:900">${fmtPrice(v)}</div></div>`;
+  card.innerHTML = `<b style="font-size:14px">${escapeHtml(name)}</b><small>${escapeHtml([brand, st.distanceKm != null ? formatKm(st.distanceKm) : ''].filter(Boolean).join(' · '))}</small>
+    ${price ? `<div class="ndv-pin-row">${row('Benzin', price.benzin)}${row('Motorin', price.motorin)}${row('LPG', price.lpg)}</div><small>Fiyat, markanın il/ilçe liste fiyatıdır${price.tarih ? ` · ${escapeHtml(price.tarih)}` : ''}; istasyonda küçük fark olabilir.</small>` : '<small>Bu istasyon için fiyat bulunamadı.</small>'}
+    <div class="ndv-pin-row"><button class="go" data-pin="route" type="button">Rota</button><button data-pin="fav" type="button">★ Favori</button><button class="x" data-pin="close" type="button" aria-label="Kapat">×</button></div>`;
+  show('ndv-pin-card', 'flex');
+  card.onclick = async (e) => {
+    const action = e.target?.dataset?.pin;
+    if (action === 'close') closePin();
+    else if (action === 'route') { closePin(); await routeTo({ lat: st.lat, lon: st.lon, label: name }); }
+    else if (action === 'fav') { await setFavoriteLocation({ id: `fav-${Date.now()}`, label: name, lat: st.lat, lon: st.lon }); msg(`${name} favorilere eklendi.`); closePin(); }
+  };
 }
 
 /* ------------------------------------------------ haritadan nokta seçme + favoriler */
@@ -1378,6 +1439,8 @@ function bindEvents() {
   el('ndv-clear-search')?.addEventListener('click', () => { const i = el('ndv-input'); if (i) { i.value = ''; i.focus(); } showIdleSuggestions(); });
   el('ndv-follow-btn')?.addEventListener('click', () => setFollow(true));
   el('ndv-sat-btn')?.addEventListener('click', toggleSatellite);
+  el('ndv-fuel-btn')?.addEventListener('click', toggleFuel);
+  onFuelStationCacheUpdate(() => { if (S.fuelOn) renderFuelMarkers(); });
   el('ndv-voice-btn')?.addEventListener('click', () => {
     S.voice = !S.voice;
     el('ndv-voice-btn')?.classList.toggle('off', !S.voice);
