@@ -32,7 +32,7 @@ import { getLivePidValue, onLiveDataChange } from '../core/vehicle-live-data-sto
 import { estimateLitersPerHour, estimateLitersPer100Km } from '../fuel/instant-consumption.js';
 import { onViewChange } from '../core/view-router.js';
 import { openGoogleMapsNavigation } from '../core/app-launcher.js';
-import { getFavoriteLocation, setFavoriteLocation, listFavoriteLocations, removeFavoriteLocation } from '../maps/favorites-store.js';
+import { getFavoriteLocation, setFavoriteLocation, listFavoriteLocations, removeFavoriteLocation, onFavoritesChange } from '../maps/favorites-store.js';
 import { getFuelStationCache, onFuelStationCacheUpdate, forceRefreshFuelStationCache } from '../maps/fuel-station-cache.js';
 import { matchStationByName, resolveLpgPrice, getFuelPrices } from '../maps/fuel-price-service.js';
 import { speak, clearSpeechQueue } from '../voice/tts.js';
@@ -231,6 +231,7 @@ function ensureLayout() {
       <div class="ndv-stat"><span>VARIŞ</span><strong id="ndv-stat-eta">--</strong><small>ETA</small></div>
     </div>
     <div id="ndv-shortcuts"><button data-dest="locate" type="button">⌖<span>Konumum</span></button><button data-dest="home" type="button">⌂<span>Ev</span></button><button data-dest="work" type="button">▣<span>İş</span></button></div>
+    <div id="ndv-fav-row"></div>
     <div id="ndv-set-favorites"><button data-set-favorite="home" type="button">⌂ Evi Ayarla</button><button data-set-favorite="work" type="button">▣ İşi Ayarla</button></div>
     <div id="ndv-summary"><div class="ndv-summary-main"><b>➤</b><div><strong id="ndv-sum-label">--</strong><small>Hedef</small></div></div><div><strong id="ndv-sum-dist">--</strong><small>Mesafe</small></div><div><strong id="ndv-sum-dur">--</strong><small>Süre</small></div></div>
     <div id="ndv-alts"></div>
@@ -309,6 +310,9 @@ function injectCss() {
 .ndv-stat span,.ndv-stat small{display:block;font-size:7px;color:var(--sda-text-muted,#8992a3)}
 .ndv-stat strong{display:block;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #ndv-shortcuts,#ndv-set-favorites{display:flex;gap:7px;flex:0 0 auto}
+#ndv-fav-row{display:none;gap:7px;flex:0 0 auto;overflow-x:auto;padding-bottom:2px}
+#ndv-fav-row button{flex:0 0 auto;max-width:46vw;padding:8px 12px;border:1px solid #ffd54a;border-radius:14px;background:#ffd54a;color:#1c1500;font-size:12px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ndv-fav-pin{font-size:20px;line-height:20px;color:#ffb400;text-shadow:0 1px 3px #000a}
 #ndv-shortcuts button{flex:1;padding:9px 4px;border:1px solid var(--sda-hairline,rgba(255,255,255,.1));border-radius:11px;background:var(--sda-bg-elevated,#191e27);color:inherit;font-size:11px;font-weight:700}
 #ndv-shortcuts button span{display:block}
 #ndv-set-favorites button{flex:1;padding:8px 6px;border:1px solid var(--sda-hairline,rgba(255,255,255,.1));border-radius:11px;background:var(--sda-bg-elevated,#191e27);color:var(--sda-text-muted,#aab1be);font-size:10px;font-weight:700}
@@ -329,7 +333,7 @@ function injectCss() {
 .ndv-dest{font-size:30px;line-height:1;filter:drop-shadow(0 2px 3px rgba(0,0,0,.5))}
 .ndv-cam{width:22px;height:22px;border-radius:6px;background:#dc2626;color:#fff;display:flex;align-items:center;justify-content:center;font:900 12px/1 system-ui;border:2px solid #fff}
 #ndv-root.ndv-fullscreen{position:fixed;inset:0;z-index:99999;width:100vw!important;height:100dvh!important;padding:0!important;gap:0!important;background:#10141b}
-#ndv-root.ndv-fullscreen #ndv-search-row,#ndv-root.ndv-fullscreen #ndv-suggestions,#ndv-root.ndv-fullscreen #ndv-stats,#ndv-root.ndv-fullscreen #ndv-shortcuts,#ndv-root.ndv-fullscreen #ndv-set-favorites,#ndv-root.ndv-fullscreen #ndv-summary,#ndv-root.ndv-fullscreen #ndv-action-row,#ndv-root.ndv-fullscreen #ndv-msg{display:none!important}
+#ndv-root.ndv-fullscreen #ndv-search-row,#ndv-root.ndv-fullscreen #ndv-suggestions,#ndv-root.ndv-fullscreen #ndv-stats,#ndv-root.ndv-fullscreen #ndv-shortcuts,#ndv-root.ndv-fullscreen #ndv-set-favorites,#ndv-root.ndv-fullscreen #ndv-fav-row,#ndv-root.ndv-fullscreen #ndv-summary,#ndv-root.ndv-fullscreen #ndv-action-row,#ndv-root.ndv-fullscreen #ndv-msg{display:none!important}
 #ndv-root.ndv-fullscreen #ndv-map-wrap{border:0;border-radius:0;flex:1 1 auto}
 #ndv-root.ndv-fullscreen #ndv-fullscreen-exit{display:block}
 #ndv-root.ndv-fullscreen #ndv-top-info{top:max(10px,env(safe-area-inset-top))}
@@ -490,7 +494,7 @@ function initMap(lat, lon) {
   S.carPos = { lat, lon };
 
   const hideLoading = () => el('ndv-loading')?.classList.add('hidden');
-  S.map.on('load', () => { S.ready = true; addRouteLayers(); applyMapType(); hideLoading(); });
+  S.map.on('load', () => { S.ready = true; addRouteLayers(); applyMapType(); hideLoading(); refreshFavorites(); });
   S.map.on('style.load', () => { addRouteLayers(); applyMapType(); });
   S.map.on('error', (event) => {
     const status = event?.error?.status;
@@ -1526,6 +1530,29 @@ function search(query) {
   }, hasGooglePlaces() ? 650 : 280);
 }
 
+/** Favori yer çipleri (Ev/İş dışındakiler) + haritada ★ işaretleri; favoriler değişince yenilenir. */
+function refreshFavorites() {
+  const all = listFavoriteLocations();
+  const row = el('ndv-fav-row');
+  if (row) {
+    const extra = all.filter((f) => f.id !== 'home' && f.id !== 'work');
+    row.style.display = extra.length ? 'flex' : 'none';
+    row.innerHTML = extra.map((f) => `<button type="button" data-fav="${escapeHtml(f.id)}">★ ${escapeHtml(f.label)}</button>`).join('');
+    row.onclick = (e) => { const id = e.target?.dataset?.fav; if (id) void goFavorite(id); };
+  }
+  (S.favMarkers || []).forEach((m) => m.remove());
+  S.favMarkers = [];
+  if (!S.map) return;
+  all.forEach((f) => {
+    const node = document.createElement('div');
+    node.className = 'ndv-fav-pin';
+    node.textContent = f.id === 'home' ? '⌂' : f.id === 'work' ? '▣' : '★';
+    node.title = f.label;
+    node.onclick = (e) => { e.stopPropagation(); S.markerTapAt = Date.now(); void dropPin(f.lat, f.lon ?? f.lng, f.label); };
+    S.favMarkers.push(new maplibregl.Marker({ element: node, anchor: 'center' }).setLngLat([f.lon ?? f.lng, f.lat]).addTo(S.map));
+  });
+}
+
 async function goFavorite(id) {
   try {
     const f = getFavoriteLocation(id);
@@ -1583,6 +1610,9 @@ export async function initNavigationDriveView() {
   const view = ensureLayout();
   if (!view) return;
   bindEvents();
+  S.favOff?.();
+  S.favOff = onFavoritesChange(refreshFavorites);
+  refreshFavorites();
 
   // Önceki oturumun son konumuyla haritayı hemen aç; ilk gerçek konum gelince araç oraya kayar.
   const stored = getStoredPosition();

@@ -29,6 +29,19 @@ let cache = [];
 /** @type {boolean} */
 let loaded = false;
 
+/** @type {Set<() => void>} */
+const listeners = new Set();
+
+/** Favoriler değiştiğinde (ekleme/silme/yükleme) çağrılır; ekranlar kendini yeniler. */
+export function onFavoritesChange(callback) {
+  listeners.add(callback);
+  return () => listeners.delete(callback);
+}
+
+function notify() {
+  listeners.forEach((fn) => { try { fn(); } catch (error) { logError('favorites-store', 'Dinleyici hatası', error); } });
+}
+
 /**
  * Depoyu yükler (uygulama açılışında bir kez çağrılmalıdır).
  * @returns {Promise<void>}
@@ -40,6 +53,7 @@ export async function initFavoritesStore() {
     cache = value ? JSON.parse(value) : [];
     loaded = true;
     logInfo('favorites-store', `${cache.length} favori konum yüklendi`);
+    notify();
   } catch (error) {
     logError('favorites-store', 'Favoriler okunamadı', error);
     cache = [];
@@ -89,6 +103,7 @@ export async function removeFavoriteLocation(id) {
  * @returns {Promise<void>}
  */
 async function persist() {
+  notify();
   try {
     await Preferences.set({ key: STORAGE_KEY, value: JSON.stringify(cache) });
   } catch (error) {
