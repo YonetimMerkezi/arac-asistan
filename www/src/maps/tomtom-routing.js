@@ -46,16 +46,18 @@ const MANEUVERS = {
   WAYPOINT_RIGHT: 'Durağa ulaştınız',
 };
 
-function parseRoute(route) {
+function parseRoute(route, passFlags = []) {
   const points = (route.legs ?? []).flatMap((leg) => leg.points ?? []);
   if (points.length < 2) return null;
   const coordinates = points.map((p) => [p.latitude, p.longitude]);
 
   const instr = route.guidance?.instructions ?? [];
   const steps = [];
+  let wp = 0;
   instr.forEach((i, k) => {
     let text = MANEUVERS[i.maneuver];
     if (!text) return;
+    if (i.maneuver.startsWith('WAYPOINT')) { if (passFlags[wp++]) return; } // "üzerinden geç" noktasında talimat yok
     if (i.maneuver.startsWith('ROUNDABOUT') && i.roundaboutExitNumber) text = `Kavşakta ${i.roundaboutExitNumber}. çıkıştan çıkın`;
     const next = instr[k + 1];
     steps.push({
@@ -88,13 +90,13 @@ function parseRoute(route) {
  * @param {{alternatives?: boolean}} [options]
  * @returns {Promise<Array|null>} rota listesi (en hızlı önce) veya null
  */
-export async function tomtomRoutes(from, to, { alternatives = true, via = [], optimize = false } = {}) {
+export async function tomtomRoutes(from, to, { alternatives = true, via = [], optimize = false, routeType = 'fastest', pass = [] } = {}) {
   if (!hasTomTom() || !countRequest()) return null;
   const params = new URLSearchParams({
     key: getTomTomKey(),
     traffic: 'true',
     travelMode: 'car',
-    routeType: 'fastest',
+    routeType,
     instructionsType: 'coded',
     language: 'tr-TR',
     maxAlternatives: alternatives && !via.length ? '2' : '0',
@@ -110,7 +112,8 @@ export async function tomtomRoutes(from, to, { alternatives = true, via = [], op
     const response = await fetch(url, { signal: controller.signal });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
-    const routes = (data.routes ?? []).map(parseRoute).filter(Boolean);
+    const flags = optimize ? [] : pass;
+    const routes = (data.routes ?? []).map((r) => parseRoute(r, flags)).filter(Boolean);
     if (!routes.length) return null;
     // Durak sırası optimize edildiyse: yeni sıradaki durakların, verilen listedeki indeksleri.
     if (Array.isArray(data.optimizedWaypoints) && data.optimizedWaypoints.length) {

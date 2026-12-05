@@ -134,18 +134,27 @@ export async function getDrivingRoute(from, to, options = {}) {
       const data = await fetchRouteJson(`${coords}`
         + `?overview=full&geometries=geojson&alternatives=${options.fast || via.length ? 'false' : 'true'}&steps=true`, { race: options.fast === true });
       const routes = data?.routes ?? [];
-      return routes.length ? routes.map(parseRoute) : null;
+      return routes.length ? routes.map((r) => parseRoute(r, options.pass ?? [])) : null;
     };
     // Hızlı yeniden rotada OSRM da hemen başlar (TomTom gecikirse beklenmez); normal rotada yalnızca TomTom başarısızsa.
     const osrmEarly = options.fast ? runOsrm() : null;
 
     let parsedRoutes = null;
+    let shortP = null;
     if (hasTomTom()) {
       // TomTom (trafik, hız limiti, şerit, yol adı) tercih edilir; hızlı yeniden rotada en çok 3,5 sn beklenir, sonra OSRM'e düşülür.
-      const tt = tomtomRoutes(from, to, { alternatives: options.fast !== true, via: options.via ?? [], optimize: options.optimize === true });
+      const tt = tomtomRoutes(from, to, { alternatives: options.fast !== true, via: options.via ?? [], optimize: options.optimize === true, pass: options.pass ?? [] });
+      // Normal rotada ayrıca "en kısa" rota da istenir (en hızlıdan belirgin kısaysa üçüncü seçenek olarak eklenir).
+      shortP = !options.fast && !(options.via ?? []).length ? tomtomRoutes(from, to, { alternatives: false, routeType: 'shortest' }) : null;
       parsedRoutes = options.fast
         ? await Promise.race([tt, new Promise((resolve) => setTimeout(() => resolve(null), 3500))])
         : await tt;
+    }
+    if (parsedRoutes?.length && !options.fast && hasTomTom()) {
+      const shortRoutes = await shortP;
+      const sh = shortRoutes?.[0];
+      const minKm = Math.min(...parsedRoutes.map((r) => r.distanceKm));
+      if (sh && sh.distanceKm < minKm - 0.1) { sh.tag = 'En kısa'; parsedRoutes = [...parsedRoutes.slice(0, 2), sh]; }
     }
     if (!parsedRoutes?.length) parsedRoutes = await (osrmEarly ?? runOsrm());
     if (!parsedRoutes?.length) return null;
@@ -166,12 +175,12 @@ export async function getDrivingRoute(from, to, options = {}) {
  * @param {Object} osrmRoute
  * @returns {RouteResult}
  */
-function parseRoute(osrmRoute) {
+function parseRoute(osrmRoute, pass = []) {
   const legs = osrmRoute.legs ?? [];
   const steps = legs
-    .flatMap((leg, li) => (leg.steps ?? []).map((step) => ({ step, mid: li < legs.length - 1 && step.maneuver.type === 'arrive' })))
-    .map(({ step, mid }) => ({
-      instruction: mid ? 'Durağa ulaştınız' : translateManeuver(step.maneuver),
+    .flatMap((leg, li) => (leg.steps ?? []).map((step) => ({ step, mid: li < legs.length - 1 && step.maneuver.type === 'arrive', legIndex: li })))
+    .map(({ step, mid, legIndex }) => ({
+      instruction: mid ? (pass[legIndex] ? null : 'Durağa ulaştınız') : translateManeuver(step.maneuver),
       distanceMeters: step.distance,
       name: step.name || '',
       exit: step.maneuver.exit ?? null,
