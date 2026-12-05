@@ -12,6 +12,8 @@
 
 import { logWarn } from '../core/logger.js';
 import { saveRouteCache, getCachedRoute } from './route-cache.js';
+import { hasTomTom } from './tomtom-places.js';
+import { tomtomRoutes } from './tomtom-routing.js';
 
 /** @type {string} OSRM halka açık sunucusu (yalnızca "driving" profili). */
 const DEFAULT_OSRM_ENDPOINT = 'https://router.project-osrm.org/route/v1/driving';
@@ -126,12 +128,27 @@ export async function getMultiPointRoute(waypoints) {
  */
 export async function getDrivingRoute(from, to, options = {}) {
   try {
-    const data = await fetchRouteJson(`${from.lon},${from.lat};${to.lon},${to.lat}`
-      + `?overview=full&geometries=geojson&alternatives=${options.fast ? 'false' : 'true'}&steps=true`, { race: options.fast === true });
-    const routes = data?.routes ?? [];
-    if (routes.length === 0) return null;
+    const runOsrm = async () => {
+      const data = await fetchRouteJson(`${from.lon},${from.lat};${to.lon},${to.lat}`
+        + `?overview=full&geometries=geojson&alternatives=${options.fast ? 'false' : 'true'}&steps=true`, { race: options.fast === true });
+      const routes = data?.routes ?? [];
+      return routes.length ? routes.map(parseRoute) : null;
+    };
+    // Hızlı yeniden rotada OSRM da hemen başlar (TomTom gecikirse beklenmez); normal rotada yalnızca TomTom başarısızsa.
+    const osrmEarly = options.fast ? runOsrm() : null;
 
-    const parsedRoutes = routes.map(parseRoute);
+    let parsedRoutes = null;
+    if (hasTomTom()) {
+      // TomTom (trafik, hız limiti, şerit, yol adı) tercih edilir; hızlı yeniden rotada en çok 3,5 sn beklenir, sonra OSRM'e düşülür.
+      const tt = tomtomRoutes(from, to, { alternatives: options.fast !== true });
+      parsedRoutes = options.fast
+        ? await Promise.race([tt, new Promise((resolve) => setTimeout(() => resolve(null), 3500))])
+        : await tt;
+    }
+    if (!parsedRoutes?.length) parsedRoutes = await (osrmEarly ?? runOsrm());
+    if (!parsedRoutes?.length) return null;
+    osrmEarly?.catch(() => {}); // kullanılmayan OSRM isteğinin hatası sessizce yutulur
+
     if (options.cache !== false) {
       await saveRouteCache({ lat: to.lat, lon: to.lon, label: options.destinationLabel ?? '' }, parsedRoutes[0]);
     }

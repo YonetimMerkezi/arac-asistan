@@ -157,8 +157,8 @@ function render(container) {
         control: '<input type="password" data-google-key-input class="sda-select" placeholder="Google Places API anahtarı" autocomplete="off" spellcheck="false"><p class="sda-set-row__desc" data-google-key-status></p>',
       })}
       ${rowMarkup({
-        title: 'TomTom yer arama anahtarı', stack: true,
-        desc: 'İsteğe bağlı, kart gerektirmez (developer.tomtom.com, günde 2.500 istek ücretsiz). Girersen aramalar TomTom ile de yapılır. Anahtar yalnızca bu cihazda saklanır.',
+        title: 'TomTom anahtarı (arama, rota, trafik)', stack: true,
+        desc: 'İsteğe bağlı, kart gerektirmez (developer.tomtom.com, günde 2.500 istek ücretsiz). Girersen yer aramaları, trafikli rota (hız limiti, şerit, yol adı) ve canlı trafik katmanı da TomTom ile gelir. Anahtar yalnızca bu cihazda saklanır.',
         control: '<input type="password" data-tomtom-key-input class="sda-select" placeholder="TomTom API anahtarı" autocomplete="off" spellcheck="false"><p class="sda-set-row__desc" data-tomtom-key-status></p>',
       })}
       ${rowMarkup({

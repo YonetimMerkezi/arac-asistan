@@ -20,6 +20,7 @@ import maplibregl from 'maplibre-gl';
 import { searchAddress } from '../maps/forward-geocode.js';
 import { Browser } from '@capacitor/browser';
 import { hasGooglePlaces } from '../maps/google-places.js';
+import { getTomTomKey, hasTomTom } from '../maps/tomtom-places.js';
 import { findNearbyPlaces, findNearbyPoi } from '../maps/poi-search.js';
 import { reverseGeocodeIlIlce } from '../maps/reverse-geocode.js';
 import { resolveStationBrand, openStationModal } from './navigation-fuel-panel.js';
@@ -75,6 +76,7 @@ const S = {
   camPitch: null,
   routeDrawnAt: 0,
   routeDrawnProgress: -1,
+  trafficOn: (() => { try { return localStorage.getItem('sda.nav.traffic') === '1'; } catch { return false; } })(),
   satellite: (() => { try { return localStorage.getItem('sda.nav.sat') === '1'; } catch { return false; } })(),
   alts: [],
   altIdx: 0,
@@ -216,12 +218,13 @@ function ensureLayout() {
       <div id="ndv-banner" style="display:none"></div>
       <div id="ndv-fuel-filter" style="display:none"></div>
       <div id="ndv-pin-card" style="display:none"></div>
+      <button id="ndv-traffic-btn" type="button" aria-label="Trafik yoğunluğu">🚦</button>
       <button id="ndv-fuel-btn" type="button" aria-label="Benzinlikler">⛽</button>
       <button id="ndv-sat-btn" type="button" aria-label="Uydu görünümü">🛰</button>
       <button id="ndv-voice-btn" type="button" aria-label="Sesli yönlendirme">🔊</button>
       <button id="ndv-fullscreen-exit" type="button" aria-label="Tam ekrandan çık">×</button>
       <div id="ndv-faster"><div id="ndv-faster-text"></div><button id="ndv-faster-yes" type="button">Geç</button><button id="ndv-faster-no" type="button" aria-label="Kapat">×</button></div>
-      <div id="ndv-turn-card"><div id="ndv-turn-arrow">↑</div><div class="ndv-turn-text"><strong id="ndv-turn-distance">--</strong><span id="ndv-turn-instruction">Navigasyon hazır</span><small id="ndv-turn-road"></small></div></div>
+      <div id="ndv-turn-card"><div id="ndv-lanes"></div><div id="ndv-turn-arrow">↑</div><div class="ndv-turn-text"><strong id="ndv-turn-distance">--</strong><span id="ndv-turn-instruction">Navigasyon hazır</span><small id="ndv-turn-road"></small></div></div>
     </div>
     <div id="ndv-stats">
       <div class="ndv-stat"><span>HIZ</span><strong id="ndv-stat-speed">0</strong><small>km/sa</small></div>
@@ -274,12 +277,17 @@ function injectCss() {
 #ndv-limit-val{color:#111;font-weight:900;font-size:19px;line-height:1}
 #ndv-limit-est{position:absolute;top:-6px;right:-4px;font-size:13px;font-weight:900;color:#fff;text-shadow:0 0 3px #000,0 0 3px #000}
 #ndv-camera-badge{display:none;position:absolute;right:10px;bottom:120px;z-index:10;background:#dc2626e8;color:#fff;padding:7px 11px;border-radius:10px;font-size:12px;font-weight:800}
-#ndv-follow-btn,#ndv-voice-btn,#ndv-sat-btn,#ndv-fuel-btn{position:absolute;right:10px;z-index:15;width:46px;height:46px;border:0;border-radius:50%;background:#0e1118eb;color:#fff;font-size:21px}
+#ndv-follow-btn,#ndv-voice-btn,#ndv-sat-btn,#ndv-fuel-btn,#ndv-traffic-btn{position:absolute;right:10px;z-index:15;width:46px;height:46px;border:0;border-radius:50%;background:#0e1118eb;color:#fff;font-size:21px}
 #ndv-follow-btn{bottom:10px}
 #ndv-follow-btn.active{outline:3px solid #22c55e}
 #ndv-voice-btn{bottom:64px;font-size:18px}
 #ndv-sat-btn{bottom:118px;font-size:18px}
 #ndv-fuel-btn{bottom:172px;font-size:18px}
+#ndv-traffic-btn{bottom:226px;font-size:18px}
+#ndv-traffic-btn.active{outline:3px solid #22c55e}
+#ndv-lanes{display:none;position:absolute;left:0;top:calc(100% + 6px);gap:5px;z-index:12}
+#ndv-lanes .ln{min-width:34px;height:40px;padding:0 5px;border-radius:9px;background:#0e1118f2;color:#8992a3;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:900;border:2px solid transparent}
+#ndv-lanes .ln.on{color:#fff;border-color:#22c55e;background:#143d24f2}
 #ndv-fuel-btn.active{outline:3px solid #FFD54A}
 .ndv-fuel-price{position:absolute;left:50%;top:-30px;transform:translateX(-50%);padding:2px 6px;border-radius:8px;background:#FFD54A;color:#1c1500;font-size:11px;font-weight:900;border:1.5px solid #1c1500;white-space:nowrap;text-align:center;line-height:1.15;z-index:2}
 .ndv-fuel-price span{display:block;font-size:10px}
@@ -399,9 +407,11 @@ function addRouteLayers() {
   if (!map || map.getSource('route')) return;
   map.addSource('route', { type: 'geojson', data: lineData(S.coords.slice(S.progress)) });
   map.addSource('alt-routes', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  map.addSource('route-traffic', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
   map.addLayer({ id: 'alt-routes-line', type: 'line', source: 'alt-routes', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#8d99ab', 'line-width': 6, 'line-opacity': 0.75 } });
   map.addLayer({ id: 'route-casing', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#0b3d91', 'line-width': 11, 'line-opacity': 0.9 } });
   map.addLayer({ id: 'route-line', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#3b9bff', 'line-width': 7 } });
+  map.addLayer({ id: 'route-traffic-line', type: 'line', source: 'route-traffic', layout: { 'line-cap': 'butt', 'line-join': 'round' }, paint: { 'line-color': ['match', ['get', 'mag'], 1, '#ffb000', 2, '#ff6a00', 3, '#e5251d', 4, '#8b0a1a', '#ffb000'], 'line-width': 7 } });
 }
 
 function lineData(latLonCoords) {
@@ -411,6 +421,15 @@ function lineData(latLonCoords) {
 function updateRouteLine() {
   const source = S.map?.getSource('route');
   if (source) source.setData(lineData(S.coords.slice(Math.max(0, S.progress - 1))));
+  // Trafik yoğunluğu olan kısımlar rota üstünde sarı/turuncu/kırmızı boyanır (yalnızca önümüzdeki kısımlar).
+  const tsrc = S.map?.getSource('route-traffic');
+  if (tsrc) {
+    const feats = (S.route?.traffic ?? []).filter((t) => t.to > S.progress && t.mag >= 1).map((t) => {
+      const from = Math.max(t.from, S.progress - 1);
+      return { type: 'Feature', properties: { mag: Math.min(4, t.mag) }, geometry: { type: 'LineString', coordinates: S.coords.slice(from, t.to + 1).map(([lat, lon]) => [lon, lat]) } };
+    }).filter((f) => f.geometry.coordinates.length > 1);
+    tsrc.setData({ type: 'FeatureCollection', features: feats });
+  }
 }
 
 /** Rota çizgisini en çok ~1,2 sn'de bir ve yalnızca ilerleme değiştiyse yeniler (her konumda tüm rotayı yeniden yüklemek takılma yaratıyordu). */
@@ -439,6 +458,7 @@ function applyMapType() {
     map.addLayer({ id: 'sat-layer', type: 'raster', source: 'sat' }, before);
   }
   ensureBuildings3d(map);
+  applyTraffic();
   if (map.getLayer('sat-layer')) map.setLayoutProperty('sat-layer', 'visibility', S.satellite ? 'visible' : 'none');
   el('ndv-sat-btn')?.classList.toggle('active', S.satellite);
 }
@@ -462,6 +482,32 @@ function ensureBuildings3d(map) {
       },
     });
   } catch (error) { logWarn('navigation', '3D bina katmanı eklenemedi', error); }
+}
+
+/** Canlı trafik yoğunluğu: TomTom trafik akışı karoları yolların üstüne renkli çizgi olarak bindirilir. */
+function applyTraffic() {
+  const map = S.map;
+  if (!map || !S.ready) return;
+  if (S.trafficOn && hasTomTom() && !map.getSource('traffic-flow')) {
+    map.addSource('traffic-flow', {
+      type: 'raster',
+      tiles: [`https://api.tomtom.com/traffic/map/4/tile/flow/relative/{z}/{x}/{y}.png?key=${getTomTomKey()}&tileSize=256`],
+      tileSize: 256,
+      maxzoom: 18,
+    });
+    const firstSymbol = map.getStyle().layers.find((l) => l.type === 'symbol');
+    map.addLayer({ id: 'traffic-flow-layer', type: 'raster', source: 'traffic-flow', paint: { 'raster-opacity': 0.85 } }, firstSymbol?.id);
+  }
+  if (map.getLayer('traffic-flow-layer')) map.setLayoutProperty('traffic-flow-layer', 'visibility', S.trafficOn ? 'visible' : 'none');
+  el('ndv-traffic-btn')?.classList.toggle('active', S.trafficOn);
+}
+
+function toggleTraffic() {
+  if (!hasTomTom()) { banner('Trafik için Ayarlar > Uygulama bölümünden TomTom anahtarı girmelisin.', 5000); return; }
+  S.trafficOn = !S.trafficOn;
+  try { localStorage.setItem('sda.nav.traffic', S.trafficOn ? '1' : '0'); } catch { /* önemsiz */ }
+  applyTraffic();
+  banner(S.trafficOn ? 'Trafik yoğunluğu açıldı (yeşil akıcı, kırmızı yoğun).' : 'Trafik yoğunluğu kapatıldı.', 3000);
 }
 
 function toggleSatellite() {
@@ -920,6 +966,9 @@ function updateLimit(pos) {
   void preloadLimitsAround(pos.latitude, pos.longitude, S.headingKnown ? S.heading : null).then(() => {
     if (S.lastPos) drawSigns();
   });
+  // Rota TomTom'dan geldiyse her yol parçasının resmi limiti hazırdır: önce o kullanılır.
+  const rl = S.navActive && S.snap && S.snap.dist <= 60 ? S.route?.limits?.find((l) => S.snap.index >= l.from && S.snap.index <= l.to) : null;
+  if (rl) { S.limit = { value: rl.kmh, estimated: false }; S.limitAt = now; renderLimit(pos); return; }
   const found = findLimitAt(pos.latitude, pos.longitude, S.headingKnown ? S.heading : null);
   if (found) {
     S.limit = { value: found.limit, estimated: false };
@@ -1092,7 +1141,25 @@ function distanceToNextStep(pos) {
   return haversineM(pos.latitude, pos.longitude, step.location[0], step.location[1]);
 }
 
+const LANE_ARROWS = { STRAIGHT: '↑', RIGHT: '→', SLIGHT_RIGHT: '↗', SHARP_RIGHT: '↘', LEFT: '←', SLIGHT_LEFT: '↖', SHARP_LEFT: '↙', UTURN_LEFT: '↶', UTURN_RIGHT: '↷' };
+
+/** Yaklaşan kavşakta şerit yönlendirmesi (TomTom verisi varsa): her şerit için ok, önerilen şerit yeşil çerçeveli. */
+function renderLanes() {
+  const box = el('ndv-lanes');
+  if (!box) return;
+  const along = S.snap?.along ?? (S.cum[S.progress] ?? 0);
+  const sec = (S.route?.lanes ?? []).find((l) => (S.cum[l.to] ?? 0) > along - 15 && (S.cum[l.from] ?? 0) - along < 450);
+  if (!sec) { box.style.display = 'none'; return; }
+  const sig = JSON.stringify(sec.lanes);
+  if (box.dataset.sig !== sig) {
+    box.dataset.sig = sig;
+    box.innerHTML = sec.lanes.map((ln) => `<div class="ln${ln.follow ? ' on' : ''}">${(ln.directions ?? []).map((d) => LANE_ARROWS[d] ?? '').join('')}</div>`).join('');
+  }
+  box.style.display = 'flex';
+}
+
 function renderGuidance(pos) {
+  renderLanes();
   const remainingM = Math.max(0, S.total - (S.cum[S.progress] ?? 0));
   const remainingMin = (S.route.durationMinutes || 0) * (remainingM / S.total);
   setText('ndv-stat-dist', (remainingM / 1000).toFixed(remainingM < 10000 ? 1 : 0));
@@ -1187,7 +1254,7 @@ function applyRouteChoice(index) {
   });
   setText('ndv-sum-label', S.dest?.label ?? '');
   setText('ndv-sum-dist', formatDistKm(best.distanceKm));
-  setText('ndv-sum-dur', `${Math.max(1, Math.round(best.durationMinutes))} dk`);
+  setText('ndv-sum-dur', `${Math.max(1, Math.round(best.durationMinutes))} dk${best.trafficDelayMin >= 2 ? ` · trafik +${Math.round(best.trafficDelayMin)} dk` : ''}`);
   setText('ndv-stat-dist', best.distanceKm.toFixed(best.distanceKm < 10 ? 1 : 0));
   setText('ndv-stat-eta', formatEta(best.durationMinutes));
   renderAlternatives();
@@ -1632,6 +1699,7 @@ function bindEvents() {
   el('ndv-clear-search')?.addEventListener('click', () => { const i = el('ndv-input'); if (i) { i.value = ''; i.focus(); } showIdleSuggestions(); });
   el('ndv-follow-btn')?.addEventListener('click', () => setFollow(true));
   el('ndv-sat-btn')?.addEventListener('click', toggleSatellite);
+  el('ndv-traffic-btn')?.addEventListener('click', toggleTraffic);
   el('ndv-fuel-btn')?.addEventListener('click', toggleFuel);
   onFuelStationCacheUpdate(() => { if (S.fuelOn) renderFuelMarkers(); });
   el('ndv-voice-btn')?.addEventListener('click', () => {

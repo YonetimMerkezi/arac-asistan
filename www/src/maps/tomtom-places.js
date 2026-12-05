@@ -40,7 +40,8 @@ function readUsage() {
 
 export const getTomTomUsage = () => readUsage().n;
 
-function countRequest() {
+/** Günlük sayaçtan 1 istek düşer (arama, rota ve trafik hepsi aynı kotayı kullanır); sınır dolduysa false. */
+export function countRequest() {
   const u = readUsage();
   if (u.n >= DAILY_LIMIT) return false;
   u.n += 1;
