@@ -29,7 +29,7 @@ import { getLivePidValue, onLiveDataChange } from '../core/vehicle-live-data-sto
 import { estimateLitersPerHour, estimateLitersPer100Km } from '../fuel/instant-consumption.js';
 import { onViewChange } from '../core/view-router.js';
 import { openGoogleMapsNavigation } from '../core/app-launcher.js';
-import { getFavoriteLocation, setFavoriteLocation } from '../maps/favorites-store.js';
+import { getFavoriteLocation, setFavoriteLocation, listFavoriteLocations, removeFavoriteLocation } from '../maps/favorites-store.js';
 import { speak, clearSpeechQueue } from '../voice/tts.js';
 import { logInfo, logWarn } from '../core/logger.js';
 
@@ -196,6 +196,7 @@ function ensureLayout() {
       </div>
       <div id="ndv-camera-badge">● Radar</div>
       <button id="ndv-follow-btn" type="button" aria-label="Konuma dön">◎</button>
+      <div id="ndv-pin-card" style="display:none"></div>
       <button id="ndv-sat-btn" type="button" aria-label="Uydu görünümü">🛰</button>
       <button id="ndv-voice-btn" type="button" aria-label="Sesli yönlendirme">🔊</button>
       <button id="ndv-fullscreen-exit" type="button" aria-label="Tam ekrandan çık">×</button>
@@ -257,6 +258,14 @@ function injectCss() {
 #ndv-follow-btn.active{outline:3px solid #22c55e}
 #ndv-voice-btn{bottom:64px;font-size:18px}
 #ndv-sat-btn{bottom:118px;font-size:18px}
+#ndv-pin-card{position:absolute;left:10px;right:66px;bottom:10px;z-index:20;padding:10px;border-radius:14px;background:#0e1118f2;color:#fff;box-shadow:0 8px 24px #0008;display:flex;flex-direction:column;gap:8px}
+#ndv-pin-card input{width:100%;box-sizing:border-box;padding:9px 10px;border-radius:9px;border:1px solid #ffffff30;background:#1b212c;color:#fff;font-size:14px;font-weight:700}
+#ndv-pin-card small{color:#aab1be;font-size:11px}
+#ndv-pin-card .ndv-pin-row{display:flex;gap:6px}
+#ndv-pin-card button{flex:1;padding:9px 4px;border:0;border-radius:9px;font-size:12px;font-weight:800;background:#2b3442;color:#fff}
+#ndv-pin-card button.go{background:#FF8A3D;color:#1b1206}
+#ndv-pin-card button.x{flex:0 0 38px}
+#ndv-suggestions .ndv-del{flex:0 0 auto;padding:6px 10px;margin:-6px -6px -6px 0;font-size:16px;color:#8992a3}
 #ndv-sat-btn.active{outline:3px solid #3b9bff}
 #ndv-voice-btn.off{opacity:.55}
 #ndv-fullscreen-exit{display:none;position:absolute;right:10px;top:10px;z-index:30;width:42px;height:42px;border:0;border-radius:50%;background:#0e1118dd;color:#fff;font-size:24px}
@@ -322,6 +331,7 @@ function injectCss() {
 #ndv-suggestions .ndv-src{display:inline-block;margin-top:3px;padding:1px 6px;border-radius:6px;font-style:normal;font-size:9.5px;font-weight:800;background:#2b3442;color:#c9d1de}
 #ndv-suggestions .ndv-src-google{background:#e8f0fe;color:#174ea6}
 #ndv-suggestions .ndv-src-tomtom{background:#fde7e7;color:#8a1c1c}
+#ndv-suggestions .ndv-src-fav{background:#ffd54a;color:#2a2000}
 #ndv-suggestions .ndv-src-recent{background:#e3f4e6;color:#1d5a2b}
 #ndv-suggestions .ndv-sug em{flex:0 0 auto;font-style:normal;font-size:11px;font-weight:800;color:var(--sda-accent,#FF8A3D)}
 .ndv-chips{display:flex;gap:6px;overflow-x:auto;padding:8px;scrollbar-width:none}
@@ -467,7 +477,7 @@ function setFollow(value) {
 }
 
 async function onMapClick(event) {
-  if (!S.pendingFavorite) return;
+  if (!S.pendingFavorite) { if (!S.navActive) void dropPin(event.lngLat.lat, event.lngLat.lng); return; }
   const id = S.pendingFavorite;
   const label = id === 'home' ? 'Ev' : 'İş';
   S.pendingFavorite = null;
@@ -477,6 +487,55 @@ async function onMapClick(event) {
     msg(`${label} konumu seçtiğiniz noktaya kaydedildi.`);
   } catch {
     msg(`${label} konumu kaydedilemedi.`);
+  }
+}
+
+/* ------------------------------------------------ haritadan nokta seçme + favoriler */
+
+function closePin() {
+  S.pinMarker?.remove();
+  S.pinMarker = null;
+  show('ndv-pin-card', 'none');
+}
+
+/** Dokunulan noktaya işaret koyar; ad (adres), rota ve favori düğmelerini gösteren kart açar. */
+async function dropPin(lat, lon) {
+  if (!S.map) return;
+  S.pinMarker?.remove();
+  const node = document.createElement('div');
+  node.textContent = '📍';
+  node.style.cssText = 'font-size:30px;line-height:30px;filter:drop-shadow(0 2px 3px #0008)';
+  S.pinMarker = new maplibregl.Marker({ element: node, anchor: 'bottom' }).setLngLat([lon, lat]).addTo(S.map);
+  const card = el('ndv-pin-card');
+  if (!card) return;
+  const seq = (S.pinSeq = (S.pinSeq || 0) + 1);
+  card.innerHTML = `<input id="ndv-pin-name" type="text" value="Seçilen nokta" aria-label="Yer adı"><small id="ndv-pin-addr">Adres aranıyor…</small>
+    <div class="ndv-pin-row"><button class="go" data-pin="route" type="button">Rota</button><button data-pin="fav" type="button">★ Favori</button><button data-pin="home" type="button">⌂ Ev</button><button data-pin="work" type="button">▣ İş</button><button class="x" data-pin="close" type="button" aria-label="Kapat">×</button></div>`;
+  show('ndv-pin-card', 'flex');
+  card.onclick = async (e) => {
+    const action = e.target?.dataset?.pin;
+    if (!action) return;
+    const name = el('ndv-pin-name')?.value.trim() || 'Seçilen nokta';
+    if (action === 'close') { closePin(); return; }
+    if (action === 'route') { closePin(); await routeTo({ lat, lon, label: name }); return; }
+    const id = action === 'fav' ? `fav-${Date.now()}` : action;
+    const label = action === 'home' ? 'Ev' : action === 'work' ? 'İş' : name;
+    await setFavoriteLocation({ id, label, lat, lon });
+    msg(`${label} kaydedildi.`);
+    closePin();
+  };
+  try {
+    const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&accept-language=tr&lat=${lat}&lon=${lon}`, { signal: AbortSignal.timeout(4000) });
+    const j = await r.json();
+    if (seq !== S.pinSeq) return;
+    const a = j.address || {};
+    const road = [a.road, a.house_number].filter(Boolean).join(' ');
+    const name = j.name || road || a.neighbourhood || a.suburb || 'Seçilen nokta';
+    const area = [a.neighbourhood || a.suburb, a.town || a.city_district || a.county, a.city || a.province].filter(Boolean).join(', ');
+    if (el('ndv-pin-name')) el('ndv-pin-name').value = name;
+    if (el('ndv-pin-addr')) el('ndv-pin-addr').textContent = [road && road !== name ? road : '', area].filter(Boolean).join(' · ') || 'Adres bulunamadı';
+  } catch {
+    if (seq === S.pinSeq && el('ndv-pin-addr')) el('ndv-pin-addr').textContent = 'Adres alınamadı; adı elle yazabilirsin.';
   }
 }
 
@@ -1158,7 +1217,7 @@ function saveRecent(dest) {
   } catch { /* depolama dolu/kapalı: önemsiz */ }
 }
 
-const SOURCE_LABELS = { photon: 'OpenStreetMap', nominatim: 'OpenStreetMap', overpass: 'OpenStreetMap', tomtom: 'TomTom', google: 'Google', recent: 'Son gidilen' };
+const SOURCE_LABELS = { photon: 'OpenStreetMap', nominatim: 'OpenStreetMap', overpass: 'OpenStreetMap', tomtom: 'TomTom', google: 'Google', recent: 'Son gidilen', fav: '★ Favori' };
 const sourceBadge = (x) => (SOURCE_LABELS[x.source] ? `<i class="ndv-src ndv-src-${x.source}">${SOURCE_LABELS[x.source]}</i>` : '');
 
 const escapeHtml = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -1178,7 +1237,7 @@ function renderSuggestions(items, { chips = false, heading = '', googleQuery = '
   if (!box) return;
   const chipsHtml = chips ? `<div class="ndv-chips">${QUICK_CATEGORIES.map(([id, text]) => `<button type="button" class="ndv-chip" data-cat="${id}">${text}</button>`).join('')}</div>` : '';
   const head = heading ? `<div class="ndv-sug-head">${escapeHtml(heading)}</div>` : '';
-  const rows = items.map((x, i) => `<button type="button" class="ndv-sug" data-i="${i}"><span><b>${escapeHtml(x.title)}</b>${x.subtitle ? `<small>${escapeHtml(x.subtitle)}</small>` : ''}${sourceBadge(x)}</span>${x.distanceKm !== null && x.distanceKm !== undefined ? `<em>${formatKm(x.distanceKm)}</em>` : ''}</button>`).join('');
+  const rows = items.map((x, i) => `<button type="button" class="ndv-sug" data-i="${i}"><span><b>${escapeHtml(x.title)}</b>${x.subtitle ? `<small>${escapeHtml(x.subtitle)}</small>` : ''}${sourceBadge(x)}</span>${x.distanceKm !== null && x.distanceKm !== undefined ? `<em>${formatKm(x.distanceKm)}</em>` : ''}${x.favId ? `<span class="ndv-del" data-del="${escapeHtml(x.favId)}" role="button" aria-label="Favoriyi sil">✕</span>` : ''}</button>`).join('');
   const gmaps = googleQuery ? `<button type="button" class="ndv-sug ndv-gmaps"><span><b>Google Haritalar'da ara</b><small>"${escapeHtml(googleQuery)}" için Google'da arat, rotayı oradan aç</small></span></button>` : '';
   if (!chipsHtml && !rows && !gmaps) { show('ndv-suggestions', 'none'); return; }
   box.innerHTML = chipsHtml + head + rows + gmaps;
@@ -1187,16 +1246,27 @@ function renderSuggestions(items, { chips = false, heading = '', googleQuery = '
     void Browser.open({ url: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(googleQuery)}${p ? `&center=${p.latitude},${p.longitude}` : ''}` });
   });
   show('ndv-suggestions', 'block');
-  box.querySelectorAll('.ndv-sug[data-i]').forEach((button) => { button.onclick = () => void chooseDestination(items[Number(button.dataset.i)]); });
+  box.querySelectorAll('.ndv-sug[data-i]').forEach((button) => {
+    button.onclick = (e) => {
+      const del = e.target?.dataset?.del;
+      if (del) { void removeFavoriteLocation(del).then(showIdleSuggestions); return; }
+      void chooseDestination(items[Number(button.dataset.i)]);
+    };
+  });
   box.querySelectorAll('.ndv-chip').forEach((chip) => { chip.onclick = () => void searchCategory(chip.dataset.cat); });
 }
 
 /** Arama kutusu boşken/odaktayken: son gidilenler + yakındaki yer kategorileri. */
 function showIdleSuggestions() {
+  const pos0 = S.lastPos || getLastPosition();
+  const favs = listFavoriteLocations().filter((f) => f.id !== 'home' && f.id !== 'work').map((f) => ({
+    title: f.label, subtitle: '', lat: f.lat, lon: f.lon ?? f.lng, source: 'fav', favId: f.id,
+    distanceKm: pos0 ? haversineM(pos0.latitude, pos0.longitude, f.lat, f.lon ?? f.lng) / 1000 : null,
+  }));
   const recents = loadRecents().map((r) => ({ ...r, distanceKm: null }));
   const pos = S.lastPos || getLastPosition();
   if (pos) recents.forEach((r) => { r.distanceKm = haversineM(pos.latitude, pos.longitude, r.lat, r.lon) / 1000; });
-  renderSuggestions(recents, { chips: true, heading: recents.length ? 'Son gidilenler' : '' });
+  renderSuggestions([...favs, ...recents], { chips: true, heading: favs.length ? 'Favoriler ve son gidilenler' : recents.length ? 'Son gidilenler' : '' });
 }
 
 async function searchCategory(category) {
