@@ -488,6 +488,13 @@ function applyMapType() {
     const before = firstSymbol?.id ?? (map.getLayer('alt-routes-line') ? 'alt-routes-line' : undefined);
     map.addLayer({ id: 'sat-layer', type: 'raster', source: 'sat' }, before);
   }
+  if (S.satellite && !map.getSource('sat-roads')) {
+    // Hibrit: uydunun üstüne yol çizgileri (Esri referans karoları); etiketlerin altında, trafiğin ve rotanın altında kalır.
+    map.addSource('sat-roads', { type: 'raster', tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}'], tileSize: 256, maxzoom: 19 });
+    const firstSym = map.getStyle().layers.find((l) => l.type === 'symbol');
+    map.addLayer({ id: 'sat-roads-layer', type: 'raster', source: 'sat-roads', paint: { 'raster-opacity': 0.95 } }, firstSym?.id ?? (map.getLayer('alt-routes-line') ? 'alt-routes-line' : undefined));
+  }
+  if (map.getLayer('sat-roads-layer')) map.setLayoutProperty('sat-roads-layer', 'visibility', S.satellite ? 'visible' : 'none');
   ensureBuildings3d(map);
   applyTraffic();
   if (map.getLayer('sat-layer')) map.setLayoutProperty('sat-layer', 'visibility', S.satellite ? 'visible' : 'none');

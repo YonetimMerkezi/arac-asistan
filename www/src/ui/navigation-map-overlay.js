@@ -202,15 +202,24 @@ export function bindSatelliteToggle(container, map, streetLayer) {
     maxZoom: 19,
   });
 
+  // Hibrit görünüm: uydunun üstüne yol ve yer adı katmanları (Esri referans karoları) bindirilir.
+  const esri = (name) => `https://server.arcgisonline.com/ArcGIS/rest/services/${name}/MapServer/tile/{z}/{y}/{x}`;
+  const roadsLayer = L.tileLayer(esri('Reference/World_Transportation'), { maxZoom: 19, opacity: 0.95 });
+  const placesLayer = L.tileLayer(esri('Reference/World_Boundaries_and_Places'), { maxZoom: 19 });
+
   let satelliteActive = false;
   satelliteButton.addEventListener('click', () => {
     satelliteActive = !satelliteActive;
     if (satelliteActive) {
       map.removeLayer(streetLayer);
       satelliteLayer.addTo(map);
+      roadsLayer.addTo(map);
+      placesLayer.addTo(map);
       satelliteButton.innerHTML = iconMarkup('map', { size: 20 });
     } else {
       map.removeLayer(satelliteLayer);
+      map.removeLayer(roadsLayer);
+      map.removeLayer(placesLayer);
       streetLayer.addTo(map);
       satelliteButton.innerHTML = iconMarkup('satellite', { size: 20 });
     }
