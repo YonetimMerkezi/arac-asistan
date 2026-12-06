@@ -23,7 +23,7 @@ import { hasGooglePlaces } from '../maps/google-places.js';
 import { getTomTomKey, hasTomTom } from '../maps/tomtom-places.js';
 import { findNearbyPlaces, findNearbyPoi } from '../maps/poi-search.js';
 import { reverseGeocodeIlIlce } from '../maps/reverse-geocode.js';
-import { resolveStationBrand, openStationModal } from './navigation-fuel-panel.js';
+import { resolveStationBrand, openStationModal, effectiveStationPrice } from './navigation-fuel-panel.js';
 import { brandMarkerMarkup } from './components/brand-badge.js';
 import { getDrivingRoute } from '../maps/route-service.js';
 import { onPosition, getLastPosition, getStoredPosition } from '../core/gps-tracker.js';
@@ -736,13 +736,14 @@ function renderFuelMarkers() {
     .slice().sort((a, b) => (a.distanceKm ?? 0) - (b.distanceKm ?? 0)).slice(0, 60);
   stations.forEach((st) => {
     const brand = resolveStationBrand(st, prices);
-    const price = matchStationByName(prices, brand || st.name);
-    const lpg = price ? resolveLpgPrice(price.dagitici, price.lpg, prices).price : null;
+    const eff = effectiveStationPrice(st, brand || null, prices);
+    const price = eff.hasAny ? eff : null;
+    const lpg = eff.lpg;
     const node = document.createElement('div');
     // DİKKAT: kök öğeye position verilmez; MapLibre işaretçiyi position:absolute + transform ile coğrafi konuma sabitler.
     node.style.cssText = 'width:30px;height:38px;cursor:pointer';
     const label = price?.benzin || lpg
-      ? `<div class="ndv-fuel-price">${price?.benzin ? fmtPrice(price.benzin) : '–'}${lpg ? `<span>LPG ${fmtPrice(lpg)}</span>` : ''}</div>` : '';
+      ? `<div class="ndv-fuel-price"${eff.manual ? ' style="border-color:#16a34a"' : ''}>${eff.manual ? '✎ ' : ''}${price?.benzin ? fmtPrice(price.benzin) : '–'}${lpg ? `<span>LPG ${fmtPrice(lpg)}</span>` : ''}</div>` : '';
     node.innerHTML = `${label}<div style="position:absolute;left:0;top:0">${brandMarkerMarkup(brand)}</div>`;
     node.onclick = (e) => { e.stopPropagation(); S.markerTapAt = Date.now(); showFuelCard(st, price, brand); };
     S.fuelMarkers.push(new maplibregl.Marker({ element: node, anchor: 'bottom' }).setLngLat([st.lon, st.lat]).addTo(S.map));
@@ -794,10 +795,11 @@ function showFuelCard(st, price, resolvedBrand = '') {
   if (!card) return;
   const name = st.name || st.brand || 'Benzinlik';
   const brand = resolvedBrand || price?.dagitici || st.brand || '';
+  const eff = effectiveStationPrice(st, brand || null, (getFuelStationCache().prices?.length ? getFuelStationCache().prices : S.fuelData?.prices) ?? []);
   const row = (label, v) => `<div style="flex:1;text-align:center;background:#1b212c;border-radius:9px;padding:6px 2px"><small>${label}</small><div style="font-size:15px;font-weight:900">${fmtPrice(v)}</div></div>`;
   card.innerHTML = `<b style="font-size:14px">${escapeHtml(name)}</b><small>${escapeHtml([brand, st.distanceKm != null ? formatKm(st.distanceKm) : ''].filter(Boolean).join(' · '))}</small>
-    ${price ? `<div class="ndv-pin-row">${row('Benzin', price.benzin)}${row('Motorin', price.motorin)}${row('LPG', resolveLpgPrice(price.dagitici, price.lpg, (getFuelStationCache().prices?.length ? getFuelStationCache().prices : S.fuelData?.prices) ?? []).price)}</div><small>Fiyat, markanın il/ilçe liste fiyatıdır${price.tarih ? ` · ${escapeHtml(price.tarih)}` : ''}; istasyonda küçük fark olabilir.</small>` : '<small>Bu istasyon için fiyat bulunamadı.</small>'}
-    <div class="ndv-pin-row"><button class="go" data-pin="route" type="button">Rota</button><button data-pin="stop" type="button">＋ Durak</button><button data-pin="detail" type="button">Detay</button><button data-pin="fav" type="button">★ Favori</button><button class="x" data-pin="close" type="button" aria-label="Kapat">×</button></div>`;
+    ${eff.hasAny ? `<div class="ndv-pin-row">${row('Benzin', eff.benzin)}${row('Motorin', eff.motorin)}${row('LPG', eff.lpg)}</div><small>${eff.manual ? '✎ Elle girdiğin fiyat.' : `Fiyat, markanın il/ilçe liste fiyatıdır${eff.tarih ? ` · ${escapeHtml(eff.tarih)}` : ''}; istasyonda küçük fark olabilir. Yanlışsa ✎ ile düzelt.`}</small>` : '<small>Bu istasyon için fiyat bulunamadı. ✎ ile kendin girebilirsin.</small>'}
+    <div class="ndv-pin-row"><button class="go" data-pin="route" type="button">Rota</button><button data-pin="stop" type="button">＋ Durak</button><button data-pin="detail" type="button">✎ Fiyat / Detay</button><button data-pin="fav" type="button">★ Favori</button><button class="x" data-pin="close" type="button" aria-label="Kapat">×</button></div>`;
   show('ndv-pin-card', 'flex');
   card.onclick = async (e) => {
     const action = e.target?.dataset?.pin;

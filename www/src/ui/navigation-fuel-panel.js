@@ -18,7 +18,7 @@ import L from 'leaflet';
 import { matchStationByName, getProvinceFuelPrices, getLpgProvider, resolveLpgPrice, getPriceFreshness } from '../maps/fuel-price-service.js';
 import { getFuelStationCache, forceRefreshFuelStationCache } from '../maps/fuel-station-cache.js';
 import { isFavoriteBrand, toggleFavoriteBrand } from '../core/favorite-brands-store.js';
-import { getAssignedBrand, assignBrand, assignLpgProvider } from '../maps/station-brand-store.js';
+import { getAssignedBrand, assignBrand, assignLpgProvider, getStationPrice, setStationPrice } from '../maps/station-brand-store.js';
 import { setPendingFuelSelection } from '../core/pending-fuel-selection.js';
 import { navigateTo } from '../core/view-router.js';
 import { brandBadgeMarkup, brandMarkerMarkup, brandColor } from './components/brand-badge.js';
@@ -270,6 +270,26 @@ function renderBrandFilterTabs(filterEl, prices, onChange) {
 }
 
 /**
+ * Bir istasyonun GÖSTERİLECEK fiyatları: kullanıcının elle girdiği fiyat varsa o, yoksa markanın liste fiyatı.
+ * @returns {{benzin: number|null, motorin: number|null, lpg: number|null, manual: boolean, tarih: string|null, dagitici: string|null, hasAny: boolean}}
+ */
+export function effectiveStationPrice(poi, brand, prices) {
+  const price = matchStationByName(prices, brand ?? poi.name);
+  const listLpg = price ? resolveLpgPrice(price.dagitici, price.lpg, prices).price : null;
+  const manual = getStationPrice(poi);
+  const num = (v) => (Number.isFinite(Number(v)) && v !== null ? Number(v) : null);
+  const eff = {
+    benzin: manual?.benzin ?? num(price?.benzin),
+    motorin: manual?.motorin ?? num(price?.motorin),
+    lpg: manual?.lpg ?? num(listLpg),
+    manual: Boolean(manual),
+    tarih: manual ? null : (price?.tarih ?? null),
+    dagitici: price?.dagitici ?? null,
+  };
+  return { ...eff, hasAny: eff.benzin !== null || eff.motorin !== null || eff.lpg !== null };
+}
+
+/**
  * Yakıt işaretçilerini (markaya göre RENKLİ) ve liste satırlarını çizer.
  * Bir işaretçiye/satıra dokununca marka atama + fiyat modalı açılır.
  * @param {Object} args
@@ -286,12 +306,11 @@ function renderMarkersAndList({ map, filtered, prices, listEl, statusEl, locatio
 
   fuelMarkers = filtered.slice(0, 15).map((poi) => {
     const brand = resolveStationBrand(poi, prices);
-    // Pinin üstünde benzin (+ LPG) fiyatı: navigasyon haritasıyla aynı görünüm.
-    const price = matchStationByName(prices, brand ?? poi.name);
-    const lpg = price ? resolveLpgPrice(price.dagitici, price.lpg, prices).price : null;
+    // Pinin üstünde benzin (+ LPG) fiyatı: navigasyon haritasıyla aynı görünüm; elle girilen fiyat ✎ ile işaretlenir.
+    const eff = effectiveStationPrice(poi, brand, prices);
     const fmt = (v) => (Number.isFinite(Number(v)) ? Number(v).toFixed(2).replace('.', ',') : '–');
-    const priceTag = price?.benzin || lpg
-      ? `<div style="position:absolute;left:50%;top:-32px;transform:translateX(-50%);padding:2px 6px;border-radius:8px;background:#FFD54A;color:#1c1500;font:900 11px/1.15 system-ui,sans-serif;border:1.5px solid #1c1500;white-space:nowrap;text-align:center">${price?.benzin ? fmt(price.benzin) : '–'}${lpg ? `<span style="display:block;font-size:10px">LPG ${fmt(lpg)}</span>` : ''}</div>`
+    const priceTag = eff.benzin || eff.lpg
+      ? `<div style="position:absolute;left:50%;top:-32px;transform:translateX(-50%);padding:2px 6px;border-radius:8px;background:#FFD54A;color:#1c1500;font:900 11px/1.15 system-ui,sans-serif;border:1.5px solid ${eff.manual ? '#16a34a' : '#1c1500'};white-space:nowrap;text-align:center">${eff.manual ? '✎ ' : ''}${eff.benzin ? fmt(eff.benzin) : '–'}${eff.lpg ? `<span style="display:block;font-size:10px">LPG ${fmt(eff.lpg)}</span>` : ''}</div>`
       : '';
     const marker = L.marker([poi.lat, poi.lon], {
       icon: L.divIcon({ className: 'sda-brand-marker', html: `<div style="position:relative;width:30px;height:30px">${priceTag}${brandMarkerMarkup(brand)}</div>`, iconSize: [30, 30], iconAnchor: [15, 30] }),
@@ -306,11 +325,9 @@ function renderMarkersAndList({ map, filtered, prices, listEl, statusEl, locatio
     } else {
       listEl.innerHTML = filtered.slice(0, 15).map((poi, index) => {
         const brand = resolveStationBrand(poi, prices);
-        const price = matchStationByName(prices, brand ?? poi.name);
-        const lpgResolved = price ? resolveLpgPrice(price.dagitici, price.lpg, prices) : { price: null, viaProvider: null };
-        const lpgText = lpgResolved.price ? ` · LPG ${lpgResolved.price} ₺${lpgResolved.viaProvider ? ` (${lpgResolved.viaProvider})` : ''}` : '';
-        const priceLine = price
-          ? `Benzin ${price.benzin ?? '-'} ₺ · Motorin ${price.motorin ?? '-'} ₺${lpgText}`
+        const eff = effectiveStationPrice(poi, brand, prices);
+        const priceLine = eff.hasAny
+          ? `${eff.manual ? '✎ ' : ''}Benzin ${eff.benzin ?? '-'} ₺ · Motorin ${eff.motorin ?? '-'} ₺${eff.lpg ? ` · LPG ${eff.lpg} ₺` : ''}`
           : 'Fiyat bilgisi yok';
         return `
           <button type="button" data-fuel-row="${index}" class="sda-card" style="display:flex; align-items:center; gap:10px; width:100%; text-align:left; margin-bottom:6px; border:none;">
@@ -406,6 +423,24 @@ export function openStationModal({ poi, prices, location, onSaved }) {
       style="display:none; width:100%; margin-bottom:4px;" />
     <p data-lpg-save-feedback class="sda-card__label" style="margin:0 0 var(--sda-space-4) 0; min-height:1em;"></p>
 
+    <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
+      <p class="sda-card__label" style="margin:0;">Bu İstasyonun Fiyatı</p>
+      <button type="button" data-edit-price-toggle class="sda-btn sda-btn--secondary" aria-label="Fiyatı düzenle" style="padding:4px 12px;">✎ Düzenle</button>
+    </div>
+    <div data-price-summary class="sda-card__label" style="margin-bottom:6px;"></div>
+    <div data-price-editor style="display:none; margin-bottom:var(--sda-space-4);">
+      <div style="display:flex; gap:8px; margin-bottom:6px;">
+        <input type="text" inputmode="decimal" data-price-benzin class="sda-select" placeholder="Benzin" style="flex:1; min-width:0;" />
+        <input type="text" inputmode="decimal" data-price-motorin class="sda-select" placeholder="Motorin" style="flex:1; min-width:0;" />
+        <input type="text" inputmode="decimal" data-price-lpg class="sda-select" placeholder="LPG" style="flex:1; min-width:0;" />
+      </div>
+      <div style="display:flex; gap:8px;">
+        <button type="button" data-price-save class="sda-btn sda-btn--primary" style="flex:1;">Kaydet</button>
+        <button type="button" data-price-reset class="sda-btn sda-btn--secondary" style="flex:1;">Liste fiyatına dön</button>
+      </div>
+      <p data-price-feedback class="sda-card__label" style="margin:6px 0 0 0; min-height:1em;"></p>
+    </div>
+
     <p class="sda-card__label" style="margin-bottom:6px;">Güncel Fiyat Tablosu</p>
     <div data-modal-price-list></div>
 
@@ -417,6 +452,40 @@ export function openStationModal({ poi, prices, location, onSaved }) {
   openModal({ title: 'Akaryakıt İstasyonu', bodyHtml, onMount: (body) => {
     renderModalPriceList(body.querySelector('[data-modal-price-list]'), currentPrices, currentBrand);
     setupLpgProviderSection(body, currentBrand);
+
+    // Bu istasyon için elle fiyat düzenleme (✎): girilen fiyat liste fiyatının önüne geçer, haritada ✎ ile işaretlenir.
+    const fmtP = (v) => (v === null || v === undefined ? '-' : `${Number(v).toFixed(2).replace('.', ',')} ₺`);
+    const toNum = (t) => { const n = parseFloat(String(t ?? '').replace(',', '.').trim()); return Number.isFinite(n) ? n : null; };
+    const refreshPriceUi = () => {
+      const brandNow = body.querySelector('[data-brand-select]')?.value || currentBrand;
+      const eff = effectiveStationPrice(poi, brandNow, currentPrices);
+      const sum = body.querySelector('[data-price-summary]');
+      if (sum) sum.textContent = eff.hasAny ? `${eff.manual ? '✎ Elle girildi · ' : 'Liste fiyatı · '}Benzin ${fmtP(eff.benzin)} · Motorin ${fmtP(eff.motorin)} · LPG ${fmtP(eff.lpg)}` : 'Bu istasyon için fiyat yok; ✎ ile kendin girebilirsin.';
+      const setVal = (sel, v) => { const i = body.querySelector(sel); if (i) i.value = v === null ? '' : String(v).replace('.', ','); };
+      setVal('[data-price-benzin]', eff.benzin); setVal('[data-price-motorin]', eff.motorin); setVal('[data-price-lpg]', eff.lpg);
+    };
+    refreshPriceUi();
+    body.querySelector('[data-edit-price-toggle]')?.addEventListener('click', () => {
+      const ed = body.querySelector('[data-price-editor]');
+      if (ed) ed.style.display = ed.style.display === 'none' ? 'block' : 'none';
+    });
+    body.querySelector('[data-price-save]')?.addEventListener('click', async () => {
+      const v = (sel) => toNum(body.querySelector(sel)?.value);
+      const entry = { benzin: v('[data-price-benzin]'), motorin: v('[data-price-motorin]'), lpg: v('[data-price-lpg]') };
+      const fb = body.querySelector('[data-price-feedback]');
+      if ([entry.benzin, entry.motorin, entry.lpg].some((x) => x !== null && (x < 1 || x > 500))) { if (fb) { fb.textContent = 'Fiyat 1 ile 500 ₺ arasında olmalı.'; fb.style.color = 'var(--sda-danger, #d33)'; } return; }
+      await setStationPrice(poi, entry);
+      refreshPriceUi();
+      if (fb) { fb.textContent = '✓ Fiyat kaydedildi.'; fb.style.color = 'var(--sda-success, #2a9d5c)'; }
+      onSaved();
+    });
+    body.querySelector('[data-price-reset]')?.addEventListener('click', async () => {
+      await setStationPrice(poi, {});
+      refreshPriceUi();
+      const fb = body.querySelector('[data-price-feedback]');
+      if (fb) { fb.textContent = 'Liste fiyatına dönüldü.'; fb.style.color = 'var(--sda-success, #2a9d5c)'; }
+      onSaved();
+    });
 
     // İlçenin fiyat listesinde olmayan bir marka, ilin BAŞKA bir ilçesinde
     // raporlanıyor olabilir (ör. bir ilçede Opet yoksa ama ilin genelinde

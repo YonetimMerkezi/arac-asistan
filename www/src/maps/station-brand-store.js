@@ -29,6 +29,12 @@ const STORAGE_KEY = 'sda_station_brand_overrides';
 /** @type {string} */
 const LPG_PROVIDER_STORAGE_KEY = 'sda_lpg_provider_overrides';
 
+/** @type {string} */
+const PRICE_STORAGE_KEY = 'sda_station_price_overrides';
+
+/** @type {Record<string, {benzin: number|null, motorin: number|null, lpg: number|null, at: number}>} Konum anahtarı -> elle girilen fiyatlar. */
+let priceOverrides = {};
+
 /** @type {Record<string, string>} OSM node id (string) -> marka adı. */
 let overrides = {};
 
@@ -46,6 +52,14 @@ export async function initStationBrandStore() {
   } catch (error) {
     logError('station-brand-store', 'İstasyon marka eşlemeleri okunamadı', error);
     overrides = {};
+  }
+
+  try {
+    const { value } = await Preferences.get({ key: PRICE_STORAGE_KEY });
+    priceOverrides = value ? JSON.parse(value) : {};
+  } catch (error) {
+    logError('station-brand-store', 'Elle girilen istasyon fiyatları okunamadı', error);
+    priceOverrides = {};
   }
 
   try {
@@ -131,4 +145,41 @@ export async function assignLpgProvider(brandName, providerName) {
  */
 function normalizeBrandForKey(brandName) {
   return brandName.trim().toLocaleLowerCase('tr');
+}
+
+
+/** Aynı istasyonu farklı kaynaklar birkaç metre farklı verebilir: ~11 m'lik koordinat karesi anahtar olur. */
+const priceKey = (poi) => `${Number(poi.lat).toFixed(4)},${Number(poi.lon).toFixed(4)}`;
+
+/**
+ * Kullanıcının bu istasyon için ELLE girdiği fiyatlar (yoksa null). Liste fiyatının önüne geçer.
+ * @param {{lat: number, lon: number}} poi
+ * @returns {{benzin: number|null, motorin: number|null, lpg: number|null, at: number}|null}
+ */
+export function getStationPrice(poi) {
+  if (!poi || !Number.isFinite(Number(poi.lat))) return null;
+  return priceOverrides[priceKey(poi)] ?? null;
+}
+
+/**
+ * İstasyonun fiyatlarını elle kaydeder; üçü de boşsa kaydı siler.
+ * @param {{lat: number, lon: number}} poi
+ * @param {{benzin?: number|null, motorin?: number|null, lpg?: number|null}} prices
+ * @returns {Promise<void>}
+ */
+export async function setStationPrice(poi, prices) {
+  const key = priceKey(poi);
+  const clean = (v) => (Number.isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : null);
+  const entry = { benzin: clean(prices.benzin), motorin: clean(prices.motorin), lpg: clean(prices.lpg), at: Date.now() };
+  if (entry.benzin === null && entry.motorin === null && entry.lpg === null) {
+    const { [key]: _removed, ...rest } = priceOverrides;
+    priceOverrides = rest;
+  } else {
+    priceOverrides = { ...priceOverrides, [key]: entry };
+  }
+  try {
+    await Preferences.set({ key: PRICE_STORAGE_KEY, value: JSON.stringify(priceOverrides) });
+  } catch (error) {
+    logError('station-brand-store', 'Elle girilen istasyon fiyatı kaydedilemedi', error);
+  }
 }
