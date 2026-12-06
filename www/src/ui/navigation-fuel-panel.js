@@ -286,8 +286,15 @@ function renderMarkersAndList({ map, filtered, prices, listEl, statusEl, locatio
 
   fuelMarkers = filtered.slice(0, 15).map((poi) => {
     const brand = resolveStationBrand(poi, prices);
+    // Pinin üstünde benzin (+ LPG) fiyatı: navigasyon haritasıyla aynı görünüm.
+    const price = matchStationByName(prices, brand ?? poi.name);
+    const lpg = price ? resolveLpgPrice(price.dagitici, price.lpg, prices).price : null;
+    const fmt = (v) => (Number.isFinite(Number(v)) ? Number(v).toFixed(2).replace('.', ',') : '–');
+    const priceTag = price?.benzin || lpg
+      ? `<div style="position:absolute;left:50%;top:-32px;transform:translateX(-50%);padding:2px 6px;border-radius:8px;background:#FFD54A;color:#1c1500;font:900 11px/1.15 system-ui,sans-serif;border:1.5px solid #1c1500;white-space:nowrap;text-align:center">${price?.benzin ? fmt(price.benzin) : '–'}${lpg ? `<span style="display:block;font-size:10px">LPG ${fmt(lpg)}</span>` : ''}</div>`
+      : '';
     const marker = L.marker([poi.lat, poi.lon], {
-      icon: L.divIcon({ className: 'sda-brand-marker', html: brandMarkerMarkup(brand), iconSize: [30, 30], iconAnchor: [15, 30] }),
+      icon: L.divIcon({ className: 'sda-brand-marker', html: `<div style="position:relative;width:30px;height:30px">${priceTag}${brandMarkerMarkup(brand)}</div>`, iconSize: [30, 30], iconAnchor: [15, 30] }),
     }).addTo(map);
     marker.on('click', () => openStationModal({ poi, prices, location, onSaved: onChange }));
     return marker;
