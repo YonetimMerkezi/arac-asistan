@@ -316,6 +316,7 @@ function injectCss() {
 #ndv-fuel-btn.active{outline:3px solid #FFD54A}
 .ndv-fuel-price{position:absolute;left:50%;top:-30px;transform:translateX(-50%);padding:2px 6px;border-radius:8px;background:#FFD54A;color:#1c1500;font-size:11px;font-weight:900;border:1.5px solid #1c1500;white-space:nowrap;text-align:center;line-height:1.15;z-index:2}
 .ndv-fuel-price span{display:block;font-size:10px}
+.ndv-zoom-far .ndv-fuel-price{display:none}
 #ndv-banner{position:absolute;left:10px;right:66px;bottom:84px;z-index:21;padding:10px 12px;border-radius:12px;background:#FFD54A;color:#1c1500;font-size:14px;font-weight:800;box-shadow:0 6px 18px #0007}
 #ndv-pin-card{position:absolute;left:10px;right:66px;bottom:10px;z-index:20;padding:10px;border-radius:14px;background:#0e1118f2;color:#fff;box-shadow:0 8px 24px #0008;display:flex;flex-direction:column;gap:8px}
 #ndv-pin-card input{width:100%;box-sizing:border-box;padding:9px 10px;border-radius:9px;border:1px solid #ffffff30;background:#1b212c;color:#fff;font-size:14px;font-weight:700}
@@ -731,13 +732,21 @@ function renderFuelMarkers() {
     const price = matchStationByName(prices, brand || st.name);
     const lpg = price ? resolveLpgPrice(price.dagitici, price.lpg, prices).price : null;
     const node = document.createElement('div');
-    node.style.cssText = 'position:relative;width:30px;height:38px;cursor:pointer';
+    // DİKKAT: kök öğeye position verilmez; MapLibre işaretçiyi position:absolute + transform ile coğrafi konuma sabitler.
+    node.style.cssText = 'width:30px;height:38px;cursor:pointer';
     const label = price?.benzin || lpg
       ? `<div class="ndv-fuel-price">${price?.benzin ? fmtPrice(price.benzin) : '–'}${lpg ? `<span>LPG ${fmtPrice(lpg)}</span>` : ''}</div>` : '';
     node.innerHTML = `${label}<div style="position:absolute;left:0;top:0">${brandMarkerMarkup(brand)}</div>`;
     node.onclick = (e) => { e.stopPropagation(); S.markerTapAt = Date.now(); showFuelCard(st, price, brand); };
     S.fuelMarkers.push(new maplibregl.Marker({ element: node, anchor: 'bottom' }).setLngLat([st.lon, st.lat]).addTo(S.map));
   });
+  // Uzaklaşınca fiyat etiketleri üst üste binip okunmaz olur: yakınlaşınca gösterilir.
+  if (!S.fuelZoomBound) {
+    S.fuelZoomBound = true;
+    const sync = () => el('ndv-map-wrap')?.classList.toggle('ndv-zoom-far', (S.map?.getZoom() ?? 15) < 13.5);
+    S.map.on('zoom', sync);
+    sync();
+  }
   const note = el('ndv-msg');
   if (note && data.stations.length === 0) note.textContent = 'İstasyon verisi yükleniyor…';
 }
