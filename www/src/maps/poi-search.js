@@ -206,7 +206,9 @@ export async function findNearbyPlaces(category, lat, lon, radiusMeters = 8000) 
       if (!Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
       const distanceKm = p.distanceKm ?? haversineDistanceKm(lat, lon, p.lat, p.lon);
       if (distanceKm > (radiusMeters / 1000) * 1.3) continue;
-      const dup = merged.some((m) => Math.abs(m.lat - p.lat) < 0.0006 && Math.abs(m.lon - p.lon) < 0.0006 && (m.name === p.name || haversineDistanceKm(m.lat, m.lon, p.lat, p.lon) < 0.03));
+      // Kaynaklar aynı yeri birkaç metre farklı/farklı adla verebilir: akaryakıtta 60 m içindeki kayıt aynı istasyon sayılır.
+      const sameKm = category === 'fuel' ? 0.06 : 0.03;
+      const dup = merged.some((m) => Math.abs(m.lat - p.lat) < 0.0008 && Math.abs(m.lon - p.lon) < 0.0008 && (m.name === p.name || haversineDistanceKm(m.lat, m.lon, p.lat, p.lon) < sameKm));
       if (!dup) merged.push({ ...p, distanceKm });
     }
   }
