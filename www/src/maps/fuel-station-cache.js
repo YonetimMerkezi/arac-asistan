@@ -238,7 +238,23 @@ function normalizeStationsForPosition(stations, lat, lon) {
       return { ...station, lat: stationLat, lon: stationLon, distanceKm };
     })
     .filter(Boolean)
-    .sort((a, b) => a.distanceKm - b.distanceKm);
+    .sort((a, b) => a.distanceKm - b.distanceKm)
+    .reduce(dedupeStation, []);
+}
+
+/** Aynı istasyonun farklı kaynaklardan (OSM/TomTom) gelen kopyaları: 60 m içinde veya 150 m içinde adı örtüşenler tek kayıt olur; markası/OSM etiketi olan korunur. */
+function dedupeStation(list, st) {
+  const norm = (t) => String(t ?? '').toLocaleLowerCase('tr').replace(/[^a-z0-9ğüşıöç]/g, '');
+  const idx = list.findIndex((m) => {
+    const d = haversineKm(m.lat, m.lon, st.lat, st.lon);
+    if (d < 0.06) return true;
+    const a = norm(m.name); const b = norm(st.name);
+    return d < 0.15 && a.length > 2 && b.length > 2 && (a.includes(b) || b.includes(a));
+  });
+  if (idx === -1) { list.push(st); return list; }
+  const rank = (x) => (x.brand ? 2 : 0) + (x.source === 'overpass' || x.source === undefined ? 1 : 0);
+  if (rank(st) > rank(list[idx])) list[idx] = st;
+  return list;
 }
 
 function haversineKm(lat1, lon1, lat2, lon2) {

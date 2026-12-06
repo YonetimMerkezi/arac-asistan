@@ -29,6 +29,7 @@ import { iconMarkup } from './icons.js';
 const KNOWN_LPG_PROVIDERS = ['Aygaz', 'Milangaz', 'İpragaz', 'Balpet', 'Lipetgaz', 'Turkuaz Gaz'];
 
 /** @type {import('leaflet').Marker[]} Yalnızca bu panelin çizdiği işaretçiler (navigation-view.js'in genel POI işaretçilerinden ayrı). */
+let fitPending = true;
 let fuelMarkers = [];
 
 /** @type {string|null} Seçili marka filtresi (null = Tümü). */
@@ -39,10 +40,14 @@ let selectedBrandFilter = null;
  * bu panelin işaretçilerini haritadan kaldırır ve filtre seçimini sıfırlar.
  * @param {import('leaflet').Map} map
  */
+/** Bir sonraki çizimde haritayı istasyonlara sığdırır (kategori düğmesine basılınca). */
+export function requestFuelFit() { fitPending = true; }
+
 export function clearFuelPanel(map) {
   fuelMarkers.forEach((m) => map.removeLayer(m));
   fuelMarkers = [];
   selectedBrandFilter = null;
+  fitPending = true;
 }
 
 /**
@@ -264,6 +269,7 @@ function renderBrandFilterTabs(filterEl, prices, onChange) {
     tab.addEventListener('click', () => {
       const value = tab.getAttribute('data-brand-tab');
       selectedBrandFilter = value || null;
+      fitPending = true;
       onChange();
     });
   });
@@ -353,7 +359,10 @@ function renderMarkersAndList({ map, filtered, prices, listEl, statusEl, locatio
     }
   }
 
-  if (filtered.length > 0) {
+  // Haritayı yalnızca ilk çizimde / kategori ya da marka değişince sığdır; fiyat kaydı, önbellek yenilemesi gibi
+  // arka plan yeniden çizimleri kullanıcının yakınlaştırdığı haritayı geri uzaklaştırmasın.
+  if (filtered.length > 0 && fitPending) {
+    fitPending = false;
     const bounds = L.latLngBounds(filtered.slice(0, 15).map((p) => [p.lat, p.lon]));
     map.fitBounds(bounds, { padding: [32, 32] });
   }

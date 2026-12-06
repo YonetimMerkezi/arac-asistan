@@ -19,7 +19,7 @@ import { bindTapRouteMode } from './navigation-tap-route.js';
 import { getFuelStationCache, onFuelStationCacheUpdate, forceRefreshFuelStationCache } from '../maps/fuel-station-cache.js';
 import { registerRefreshHandler } from '../core/refresh-registry.js';
 import { hasTomTom, getTomTomKey } from '../maps/tomtom-places.js';
-import { renderFuelPanel, clearFuelPanel } from './navigation-fuel-panel.js';
+import { renderFuelPanel, clearFuelPanel, requestFuelFit } from './navigation-fuel-panel.js';
 import { mountGpsDetailCard } from './components/gps-detail-card.js';
 import { iconMarkup } from './icons.js';
 import { logWarn } from '../core/logger.js';
@@ -172,6 +172,7 @@ function bindPoiButtons(container) {
       if (listEl) listEl.innerHTML = '';
 
       if (category === 'fuel') {
+        requestFuelFit();
         poiMarkers.forEach((marker) => map.removeLayer(marker));
         poiMarkers = [];
       } else {
@@ -201,7 +202,7 @@ function bindPoiButtons(container) {
 
       let results;
       if (category === 'fuel') {
-        results = await findNearbyPoi('fuel', current.latitude, current.longitude, FUEL_SEARCH_RADIUS_M);
+        results = await findNearbyPlaces('fuel', current.latitude, current.longitude, FUEL_SEARCH_RADIUS_M);
       } else {
         results = await findNearbyPlaces(category, current.latitude, current.longitude, 7000);
         if (results.length === 0) {
