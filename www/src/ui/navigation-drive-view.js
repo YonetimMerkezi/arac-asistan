@@ -528,7 +528,12 @@ function applyTraffic() {
     const firstSymbol = map.getStyle().layers.find((l) => l.type === 'symbol');
     map.addLayer({ id: 'traffic-flow-layer', type: 'raster', source: 'traffic-flow', paint: { 'raster-opacity': 0.85 } }, firstSymbol?.id);
   }
-  if (map.getLayer('traffic-flow-layer')) map.setLayoutProperty('traffic-flow-layer', 'visibility', S.trafficOn ? 'visible' : 'none');
+  if (map.getLayer('traffic-flow-layer')) {
+    // Uydu katmanı sonradan eklenince trafiğin üstüne çıkıp onu örtüyordu: trafik her zaman uydunun üstünde, etiketlerin altında tutulur.
+    try { map.moveLayer('traffic-flow-layer', map.getStyle().layers.find((l) => l.type === 'symbol')?.id); } catch { /* önemsiz */ }
+    map.setPaintProperty('traffic-flow-layer', 'raster-opacity', S.satellite ? 1 : 0.85);
+    map.setLayoutProperty('traffic-flow-layer', 'visibility', S.trafficOn ? 'visible' : 'none');
+  }
   el('ndv-traffic-btn')?.classList.toggle('active', S.trafficOn);
 }
 
