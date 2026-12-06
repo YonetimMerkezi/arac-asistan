@@ -196,7 +196,7 @@ export async function findNearbyPlaces(category, lat, lon, radiusMeters = 8000) 
     tag(cap(findNearbyPoi(category, lat, lon, radiusMeters), 7000), 'overpass'),
     tag(photonCategory(category, lat, lon), 'photon'),
     tag(nominatimCategory(category, lat, lon, radiusMeters), 'nominatim'),
-    hasTomTom() ? tomtomNearby(ALT_SOURCE_TERMS[category][1], lat, lon, radiusMeters).then((rs) => rs.map((r) => ({ id: r.id, name: r.title, brand: null, lat: r.lat, lon: r.lon, source: 'tomtom' }))) : Promise.resolve([]),
+    hasTomTom() ? tomtomNearby(ALT_SOURCE_TERMS[category][1], lat, lon, radiusMeters, category === 'fuel' ? 50 : 20).then((rs) => rs.map((r) => ({ id: r.id, name: r.title, brand: null, lat: r.lat, lon: r.lon, source: 'tomtom' }))) : Promise.resolve([]),
     hasGooglePlaces() ? googleNearby(GOOGLE_TYPES[category], lat, lon, radiusMeters).then((rs) => rs.map((r) => ({ id: r.id, name: r.title, brand: null, lat: r.lat, lon: r.lon, source: 'google' }))) : Promise.resolve([]),
   ]);
   const merged = [];

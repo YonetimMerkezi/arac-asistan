@@ -89,7 +89,9 @@ export function initNavigationView() {
   map = L.map(mapElement, { center: DEFAULT_CENTER, zoom: 6, zoomControl: true, attributionControl: true });
   // Haritanın kendisi de en güncel kaynaktan: TomTom anahtarı varsa TomTom karoları, yoksa/hata verirse OpenStreetMap.
   const OSM_URL = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
-  const useTomTom = hasTomTom();
+  let tomtomPreferred = true;
+  try { tomtomPreferred = localStorage.getItem('sda.nav.base') !== 'osm'; } catch { /* önemsiz */ }
+  const useTomTom = hasTomTom() && tomtomPreferred; // Navigasyon sekmesindeki 🗺 seçimiyle ortak
   const streetLayer = L.tileLayer(useTomTom ? `https://api.tomtom.com/map/1/tile/basic/main/{z}/{x}/{y}.png?key=${getTomTomKey()}&tileSize=256` : OSM_URL, {
     attribution: useTomTom ? '© TomTom, © OpenStreetMap katkıda bulunanlar' : '© OpenStreetMap katkıda bulunanlar', maxZoom: 19, crossOrigin: true,
   }).addTo(map);

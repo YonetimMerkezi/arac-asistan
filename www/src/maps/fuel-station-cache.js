@@ -8,7 +8,7 @@
  */
 
 import { onPosition, getLastPosition } from '../core/gps-tracker.js';
-import { findNearbyPoi } from './poi-search.js';
+import { findNearbyPlaces } from './poi-search.js';
 import { reverseGeocodeIlIlce } from './reverse-geocode.js';
 import { getFuelPrices } from './fuel-price-service.js';
 import { Preferences } from '@capacitor/preferences';
@@ -165,7 +165,8 @@ async function refresh(lat, lon, forceRefresh = false) {
     });
 
     // Kullanıcının istediği gerçek arama menzili: doğrudan 25 km.
-    const stationsPromise = findNearbyPoi('fuel', lat, lon, STATION_SEARCH_RADIUS_M)
+    // İstasyonlar tek kaynağa bağlı kalmasın: OSM (Overpass/Photon/Nominatim) + TomTom birleştirilir, tekrarlar atılır.
+    const stationsPromise = findNearbyPlaces('fuel', lat, lon, STATION_SEARCH_RADIUS_M)
       .then((stations) => normalizeStationsForPosition(stations, lat, lon));
 
     const pricesPromise = geocodePromise.then((location) => (
