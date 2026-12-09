@@ -638,14 +638,15 @@ export class SdaGauge extends HTMLElement {
       .track { fill:none; stroke:var(--sda-arc-track,rgba(255,255,255,.07)); stroke-linecap:round; }
       .danger-zone { fill:none; stroke:var(--sda-danger,#FF5A5F); stroke-linecap:butt; opacity:.4; }
       .value-arc { fill:none; stroke-linecap:round; transition:opacity .25s ease;
-                   filter:drop-shadow(0 0 5px color-mix(in srgb, var(--c) 60%, transparent)); }
+                   filter:drop-shadow(0 0 5px color-mix(in srgb, var(--c) var(--sda-gauge-glow,60%), transparent)); }
       .tick-major { stroke:var(--sda-text-muted,#8B93A1); stroke-width:1.6; stroke-linecap:round; opacity:.85; }
       .tick-minor { stroke:var(--sda-text-faint,#5A6270); stroke-width:.9; stroke-linecap:round; opacity:.7; }
       .scale-text { fill:var(--sda-text-muted,#9299A6); font-size:6px; font-family:var(--sda-font-body,Inter,sans-serif); font-weight:600; }
       .bezel-outer { fill:none; stroke:var(--sda-hairline,rgba(255,255,255,.1)); stroke-width:1.5; }
       .bezel-inner { fill:color-mix(in srgb, var(--sda-bg-base,#14171C) 55%, transparent); stroke:var(--sda-hairline,rgba(255,255,255,.08)); stroke-width:1; }
       .needle-body { fill:var(--c); filter:drop-shadow(0 0 3px color-mix(in srgb, var(--c) 70%, transparent)); transition:fill .3s ease; }
-      .needle-dot { fill:#fff; filter:drop-shadow(0 0 4px var(--c)); }
+      /* Beyaz nokta açık temada beyaz kartta kayboluyordu: renkli çerçeve her iki temada da görünür kılar. */
+      .needle-dot { fill:#fff; stroke:var(--c); stroke-width:1.3; filter:drop-shadow(0 0 4px color-mix(in srgb, var(--c) var(--sda-gauge-glow,60%), transparent)); }
       .hub { fill:var(--c); filter:drop-shadow(0 0 4px color-mix(in srgb, var(--c) 60%, transparent)); }
       .hub-center { fill:var(--sda-bg-base,#14171C); }
 
@@ -676,15 +677,17 @@ export class SdaGauge extends HTMLElement {
       .scale-text--neon { fill:#aeb6c2; font-size:5.6px; }
       .neon-needle { stroke:var(--c); stroke-width:2.2; stroke-linecap:round; filter:drop-shadow(0 0 3px var(--c)); }
       .neon-hub { fill:#0b0e13; stroke:var(--c); stroke-width:1.8; filter:drop-shadow(0 0 3px var(--c)); }
-      [data-variant="neon-redline"] .val, [data-variant="led-segments"] .val, [data-variant="holo-ring"] .val { color:#f4f6f9; }
-      [data-variant="neon-redline"] .unit, [data-variant="led-segments"] .unit, [data-variant="holo-ring"] .unit { color:#9ca5b2; }
-      .val--glow { text-shadow:0 0 14px color-mix(in srgb, var(--c) 70%, transparent), 0 0 3px color-mix(in srgb, var(--c) 60%, transparent); }
+      /* Yalnızca kendi KOYU kadranı olan Neon Spor'da yazı sabit açık renk; LED Şerit ve Hologram'ın zemini kartın
+         kendisi olduğundan yazı temanın rengini alır (eskiden açık temada beyaz kartta beyaz yazı görünmüyordu). */
+      [data-variant="neon-redline"] .val { color:#f4f6f9; }
+      [data-variant="neon-redline"] .unit { color:#9ca5b2; }
+      .val--glow { text-shadow:0 0 14px color-mix(in srgb, var(--c) var(--sda-gauge-glow,60%), transparent), 0 0 3px color-mix(in srgb, var(--c) var(--sda-gauge-glow,60%), transparent); }
 
       /* ---- LED Şerit ---- */
-      .seg { fill:none; stroke:rgba(255,255,255,.1); stroke-linecap:butt; transition:stroke .15s, filter .15s; }
+      .seg { fill:none; stroke:var(--sda-gauge-off,rgba(255,255,255,.1)); stroke-linecap:butt; transition:stroke .15s, filter .15s; }
       .seg.on { stroke:var(--c); opacity:var(--so,1); filter:drop-shadow(0 0 3.5px var(--c)); }
       .seg.on[data-danger="1"] { stroke:var(--sda-danger,#FF5A5F); opacity:1; filter:drop-shadow(0 0 4px var(--sda-danger,#FF5A5F)); }
-      .seg-hair { fill:none; stroke:rgba(255,255,255,.09); }
+      .seg-hair { fill:none; stroke:var(--sda-hairline,rgba(255,255,255,.09)); }
 
       /* ---- Yarış Kadranı ---- */
       .rt-major { stroke:#fff; stroke-width:2.1; stroke-linecap:round; }

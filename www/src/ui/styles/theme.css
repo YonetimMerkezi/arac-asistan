@@ -65,6 +65,9 @@
   /* --- Yay (gauge arc) geometrisi: tüm gösterge kartlarında ortak --- */
   --sda-arc-track: rgba(255, 255, 255, 0.06);
   --sda-arc-stroke-width: 8;
+  /* Gösterge parlaması ve sönük LED/segment rengi: açık temada parlama azaltılır, sönük parçalar koyu tonda. */
+  --sda-gauge-glow: 60%;
+  --sda-gauge-off: rgba(255, 255, 255, 0.1);
 
   /* --- Boşluk / köşe / gölge --- */
   --sda-space-1: 3px;
@@ -110,6 +113,8 @@
   --sda-accent-2-soft: hsl(var(--sda-accent-hue-2) 60% 40% / 0.12);
 
   --sda-arc-track: rgba(20, 23, 28, 0.08);
+  --sda-gauge-glow: 25%;
+  --sda-gauge-off: rgba(20, 23, 28, 0.1);
   --sda-shadow-elevated: 0 8px 24px rgba(20, 23, 28, 0.12);
 }
 
@@ -130,6 +135,8 @@
     --sda-text-muted: #565E6C;
     --sda-text-faint: #8B93A1;
     --sda-arc-track: rgba(20, 23, 28, 0.08);
+    --sda-gauge-glow: 25%;
+    --sda-gauge-off: rgba(20, 23, 28, 0.1);
     --sda-shadow-elevated: 0 8px 24px rgba(20, 23, 28, 0.12);
   }
 }
