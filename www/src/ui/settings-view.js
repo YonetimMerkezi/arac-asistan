@@ -31,7 +31,9 @@ import { refreshCorridors } from '../maps/average-speed-corridor.js';
 import { getEcuStatus, onEcuStatusChange } from '../obd/ecu-connection-store.js';
 import { openDiagnosticsLogModal } from './diagnostics-log-view.js';
 import { logWarn } from '../core/logger.js';
-import { getGooglePlacesKey, setGooglePlacesKey, hasGooglePlaces, getGoogleUsage, GOOGLE_MONTHLY_LIMIT } from '../maps/google-places.js';
+import { getGooglePlacesKey, setGooglePlacesKey, hasGooglePlaces, getGoogleUsage, GOOGLE_LIMITS } from '../maps/google-places.js';
+import { getGoogleRoutesUsage, getGoogleRoutesProblem, resetGoogleRoutesProblem, GOOGLE_ROUTES_PRO_LIMIT, GOOGLE_ROUTES_BASIC_LIMIT } from '../maps/google-routes.js';
+import { getGoogleTilesUsage, getGoogleTilesProblem, resetGoogleTilesState, GOOGLE_TILES_MONTHLY_LIMIT } from '../maps/google-map-tiles.js';
 import { getTomTomKey, setTomTomKey, hasTomTom, getTomTomUsage, TOMTOM_DAILY_LIMIT } from '../maps/tomtom-places.js';
 import { sectionMarkup, groupMarkup, rowMarkup, switchMarkup, segMarkup, setSwitch, bindSwitchRows } from './settings-ui.js';
 
@@ -42,10 +44,29 @@ function bindGoogleKey(container) {
   const input = container.querySelector('[data-google-key-input]');
   const status = container.querySelector('[data-google-key-status]');
   if (!input) return;
-  const show = () => { if (status) status.textContent = hasGooglePlaces() ? `Google araması açık. Bu ay ${getGoogleUsage()} / ${GOOGLE_MONTHLY_LIMIT} istek (ücretsiz sınırın altında kalmak için burada durur).` : 'Anahtar girilmedi; yalnızca OpenStreetMap kaynakları kullanılıyor.'; };
+  const show = () => {
+    if (!status) return;
+    if (!hasGooglePlaces()) { status.textContent = 'Anahtar girilmedi; arama, rota ve harita OpenStreetMap/TomTom ile yapılıyor.'; return; }
+    const p = getGoogleUsage();
+    const r = getGoogleRoutesUsage();
+    const lines = [
+      `Bu ay - arama önerisi ${p.ac}/${GOOGLE_LIMITS.ac}, yer konumu ${p.details}/${GOOGLE_LIMITS.details}, metin araması ${p.text}/${GOOGLE_LIMITS.text}, yakındakiler ${p.nearby}/${GOOGLE_LIMITS.nearby}`,
+      `Rota: trafikli ${r.pro}/${GOOGLE_ROUTES_PRO_LIMIT}, trafiksiz ${r.basic}/${GOOGLE_ROUTES_BASIC_LIMIT} · Harita karosu ${getGoogleTilesUsage()}/${GOOGLE_TILES_MONTHLY_LIMIT}`,
+      'Sınırlar Google\'ın aylık ücretsiz kotasının altındadır; dolunca o özellik ay sonuna kadar diğer kaynaklarla devam eder.',
+    ];
+    const problems = [getGoogleRoutesProblem(), getGoogleTilesProblem()].filter(Boolean);
+    status.textContent = [...problems.map((x) => `⚠ ${x}`), ...lines].join('\n');
+  };
+  status?.style.setProperty('white-space', 'pre-line');
   input.value = getGooglePlacesKey();
   show();
-  input.addEventListener('change', () => { setGooglePlacesKey(input.value); show(); });
+  input.addEventListener('change', () => {
+    setGooglePlacesKey(input.value);
+    // Yeni anahtar: önceki "API kapalı" işaretleri ve eski harita oturumu geçersiz.
+    resetGoogleRoutesProblem();
+    resetGoogleTilesState();
+    show();
+  });
 }
 
 function bindTomTomKey(container) {
@@ -152,9 +173,9 @@ function render(container) {
       ${rowMarkup({ title: 'Telefon açılışında bildirim', desc: '"Araca bağlanmak için dokunun" bildirimi gösterilir. Android kısıtlaması nedeniyle tamamen kendiliğinden açılamaz', isSwitch: true, control: switchMarkup('data-boot-notification-toggle') })}
       ${rowMarkup({ title: 'Ekran açık kalsın', desc: 'Uygulama açıkken ekran kararmaz (pili daha çok tüketir)', isSwitch: true, control: switchMarkup('data-keep-awake-toggle') })}
       ${rowMarkup({
-        title: 'Google yer arama anahtarı', stack: true,
-        desc: 'İsteğe bağlı. Girersen aramalar Google Places ile de yapılır (market, lokanta, AVM vb. çok daha kapsamlı). Anahtar yalnızca bu cihazda saklanır.',
-        control: '<input type="password" data-google-key-input class="sda-select" placeholder="Google Places API anahtarı" autocomplete="off" spellcheck="false"><p class="sda-set-row__desc" data-google-key-status></p>',
+        title: 'Google anahtarı (arama, rota, harita)', stack: true,
+        desc: 'İsteğe bağlı. Girersen yer arama, navigasyon rotası (canlı trafik, yeni yollar) ve harita Google Haritalar verisiyle gelir. Google Cloud\'da bu anahtar için şu API\'ler etkin olmalı: Places API (New), Routes API, Map Tiles API. Anahtar yalnızca bu cihazda saklanır.',
+        control: '<input type="password" data-google-key-input class="sda-select" placeholder="Google Maps Platform API anahtarı" autocomplete="off" spellcheck="false"><p class="sda-set-row__desc" data-google-key-status></p>',
       })}
       ${rowMarkup({
         title: 'TomTom anahtarı (arama, rota, trafik)', stack: true,

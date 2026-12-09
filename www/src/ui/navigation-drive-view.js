@@ -19,8 +19,12 @@
 import maplibregl from 'maplibre-gl';
 import { searchAddress } from '../maps/forward-geocode.js';
 import { Browser } from '@capacitor/browser';
-import { hasGooglePlaces } from '../maps/google-places.js';
+import { hasGooglePlaces, googlePlaceLocation } from '../maps/google-places.js';
 import { getTomTomKey, hasTomTom } from '../maps/tomtom-places.js';
+import {
+  getCachedGoogleTileSession, ensureGoogleTileSession, googleTileUrlTemplate, isGoogleTileUrl, noteGoogleTileRequest,
+  GOOGLE_TILES_ATTRIBUTION, MAP_BASES, MAP_BASE_PREF_KEY, MAP_BASE_LABELS, isMapBaseAvailable, getPreferredMapBase, nextMapBase,
+} from '../maps/google-map-tiles.js';
 import { findNearbyPlaces, findNearbyPoi } from '../maps/poi-search.js';
 import { reverseGeocodeIlIlce } from '../maps/reverse-geocode.js';
 import { resolveStationBrand, openStationModal, effectiveStationPrice } from './navigation-fuel-panel.js';
@@ -43,12 +47,23 @@ import { logInfo, logWarn } from '../core/logger.js';
 
 const STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
 
-/** En güncel harita verisi TomTom'da olduğundan anahtar varsa onun vektör stili kullanılır (tercih ve hatada OSM'e dönülür). */
+/** TomTom vektör stili (anahtar varsa). */
 const tomtomStyleUrl = () => `https://api.tomtom.com/style/1/style/22.2.1-9?key=${getTomTomKey()}&map=2/basic_street-light&poi=2/poi_light`;
-const wantsTomTom = () => {
-  try { return hasTomTom() && localStorage.getItem('sda.nav.base') !== 'osm'; } catch { return hasTomTom(); }
-};
-const baseStyleUrl = () => (wantsTomTom() ? tomtomStyleUrl() : STYLE_URL);
+/**
+ * Google 2D yol haritası (Map Tiles API): yeni açılan yollar en erken burada görünür. Karolar yüksek
+ * çözünürlüklü (2x) istenir, 256 px'e sığdırılır: yazılar keskin kalır.
+ */
+const googleRasterStyle = (session) => ({
+  version: 8,
+  sources: { gmap: { type: 'raster', tiles: [googleTileUrlTemplate(session)], tileSize: 256, maxzoom: 22, attribution: GOOGLE_TILES_ATTRIBUTION } },
+  layers: [{ id: 'gmap', type: 'raster', source: 'gmap' }],
+});
+/** Bir harita kaynağının stili. Google oturumu henüz yoksa null (oturum açılınca geçilir). */
+function styleForBase(base) {
+  if (base === 'google') { const session = getCachedGoogleTileSession(); return session ? googleRasterStyle(session) : null; }
+  if (base === 'tomtom') return tomtomStyleUrl();
+  return STYLE_URL;
+}
 const RASTER_STYLE = {
   version: 8,
   sources: { osm: { type: 'raster', tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 19, attribution: '© OpenStreetMap' } },
@@ -564,9 +579,24 @@ function initMap(lat, lon) {
   const container = el('ndv-map');
   if (!container) return;
 
+  // Kaynak: Google (anahtar + Map Tiles API) > TomTom > OpenStreetMap; 🗺 ile seçilen öncelikli.
+  const wanted = getPreferredMapBase();
+  let style = styleForBase(wanted);
+  S.baseMap = wanted;
+  if (!style) {
+    // Google oturumu cihazda yok: harita bekletilmeden yedek kaynakla açılır, oturum gelince Google'a geçilir.
+    S.baseMap = nextMapBase('google');
+    style = styleForBase(S.baseMap);
+    void ensureGoogleTileSession().then((session) => { if (session && getPreferredMapBase() === 'google' && S.baseMap !== 'google') setBaseMap('google'); });
+  }
   S.map = new maplibregl.Map({
     container,
-    style: (S.baseMap = wantsTomTom() ? 'tomtom' : 'osm') === 'tomtom' ? tomtomStyleUrl() : STYLE_URL,
+    style,
+    // Google karo istekleri sayılır: aylık ücretsiz sınıra yaklaşınca harita kendiliğinden yedek kaynağa geçer.
+    transformRequest: (url, resourceType) => {
+      if (resourceType === 'Tile' && isGoogleTileUrl(url) && !noteGoogleTileRequest()) scheduleGoogleFallback('aylık ücretsiz sınır doldu');
+      return { url };
+    },
     center: [lon, lat],
     zoom: 16,
     pitch: 0,
@@ -587,9 +617,11 @@ function initMap(lat, lon) {
   S.map.on('style.load', () => { addRouteLayers(); applyMapType(); restoreOverlays(); });
   S.map.on('error', (event) => {
     const status = event?.error?.status;
+    if (event?.sourceId === 'gmap') { onGoogleTileError(status); return; }
     // Stil yüklenemediyse (ağ/sunucu) basit OSM karolarına geç; harita boş kalmasın.
     if (!S.ready && !S.styleFailedOver && Date.now() - (S.failoverAt || 0) > 4000 && (status === undefined || status >= 400)) failOverToRaster('stil hatası');
   });
+  S.map.on('sourcedata', (event) => { if (event.sourceId === 'gmap' && event.tile) S.gmapOkAt = Date.now(); });
   setTimeout(() => { if (!S.ready && !S.styleFailedOver) failOverToRaster('stil zaman aşımı'); }, STYLE_TIMEOUT_MS);
 
   // Parmak haritaya değdiği an kamera motoru durur (sürükleme eşiği aşılmadan jumpTo ile kavga etmesin).
@@ -622,18 +654,60 @@ function restoreOverlays() {
   S.map?.getSource('alt-routes')?.setData({ type: 'FeatureCollection', features: (S.alts ?? []).filter((_, i) => i !== S.altIdx).map((r) => lineData(r.coordinates)) });
 }
 
-/** Harita kaynağını değiştirir (TomTom <-> OpenStreetMap); seçim hatırlanır. */
-function toggleBaseMap() {
+/** Haritayı verilen kaynağa geçirir (Google için oturum gerekirse önce açılır). */
+async function setBaseMap(base) {
   if (!S.map) return;
-  if (!hasTomTom()) { banner('TomTom haritası için Ayarlar > Uygulama bölümünden TomTom anahtarı girmelisin.', 5000); return; }
-  const next = S.baseMap === 'tomtom' ? 'osm' : 'tomtom';
-  try { localStorage.setItem('sda.nav.base', next); } catch { /* önemsiz */ }
-  S.baseMap = next;
+  let style = styleForBase(base);
+  if (!style && base === 'google') {
+    const session = await ensureGoogleTileSession();
+    style = session ? googleRasterStyle(session) : null;
+    if (!style) { banner('Google haritası açılamadı (Google Cloud\'da Map Tiles API etkin mi?). Yedek harita kullanılıyor.', 6000); base = nextMapBase('google'); style = styleForBase(base); }
+  }
+  S.baseMap = base;
   S.styleFailedOver = false;
   S.ttRasterTried = false;
-  S.map.setStyle(next === 'tomtom' ? tomtomStyleUrl() : STYLE_URL);
-  el('ndv-base-btn')?.classList.toggle('active', next === 'tomtom');
-  banner(next === 'tomtom' ? 'Harita: TomTom (güncel yol verisi)' : 'Harita: OpenStreetMap', 3000);
+  S.gmapErrors = 0;
+  S.gmapOkAt = 0;
+  S.gmapRenewed = false;
+  S.map.setStyle(style);
+  el('ndv-base-btn')?.classList.toggle('active', base !== 'osm');
+}
+
+/** 🗺: kullanılabilir kaynaklar arasında sırayla geçer (Google > TomTom > OpenStreetMap); seçim hatırlanır. */
+function toggleBaseMap() {
+  if (!S.map) return;
+  const available = MAP_BASES.filter(isMapBaseAvailable);
+  if (available.length < 2) { banner('Başka harita kaynağı için Ayarlar > Uygulama bölümünden Google ya da TomTom anahtarı girmelisin.', 5000); return; }
+  const next = available[(available.indexOf(S.baseMap) + 1) % available.length];
+  try { localStorage.setItem(MAP_BASE_PREF_KEY, next); } catch { /* önemsiz */ }
+  void setBaseMap(next);
+  banner(`Harita: ${MAP_BASE_LABELS[next]}`, 3000);
+}
+
+/** Google karo hatası: oturum süresi dolduysa (401/403) bir kez yenilenir; art arda hata sürerse yedek kaynağa geçilir. */
+function onGoogleTileError(status) {
+  if (S.baseMap !== 'google') return;
+  S.gmapErrors = (S.gmapErrors || 0) + 1;
+  if ((status === 401 || status === 403) && !S.gmapRenewed) {
+    S.gmapRenewed = true;
+    void ensureGoogleTileSession({ force: true }).then((session) => {
+      if (session && S.baseMap === 'google') { S.gmapErrors = 0; S.map?.setStyle(googleRasterStyle(session)); } else scheduleGoogleFallback('oturum yenilenemedi');
+    });
+    return;
+  }
+  if (S.gmapErrors >= 6 && Date.now() - (S.gmapOkAt || 0) > 20000) scheduleGoogleFallback('karolar yüklenemiyor');
+}
+
+/** Google haritasından yedek kaynağa (TomTom/OSM) geçer; kullanıcının seçimi korunur (sonraki açılışta yine denenir). */
+function scheduleGoogleFallback(reason) {
+  if (S.baseMap !== 'google' || S.gmapFallbackPending) return;
+  S.gmapFallbackPending = true;
+  setTimeout(() => {
+    S.gmapFallbackPending = false;
+    if (S.baseMap !== 'google') return;
+    logWarn('navigation', `Google haritası bırakıldı (${reason}); yedek kaynağa geçiliyor`);
+    void setBaseMap(nextMapBase('google'));
+  }, 0);
 }
 
 function failOverToRaster(reason) {
@@ -657,7 +731,8 @@ function failOverToRaster(reason) {
   }
   if (!S.map || S.styleFailedOver) return;
   S.styleFailedOver = true;
-  logWarn('navigation', `Vektör harita açılamadı (${reason}); OSM karolarına geçiliyor`);
+  S.baseMap = 'osm';
+  logWarn('navigation', `Harita açılamadı (${reason}); OSM karolarına geçiliyor`);
   setText('ndv-loading-text', 'Yedek harita yükleniyor…');
   try { S.map.setStyle(RASTER_STYLE); } catch (error) { logWarn('navigation', 'Yedek stil ayarlanamadı', error); }
   S.map.once('idle', () => { S.ready = true; addRouteLayers(); el('ndv-loading')?.classList.add('hidden'); });
@@ -1147,10 +1222,36 @@ function buildRouteData(route) {
   S.total = S.cum[S.cum.length - 1] || 1;
   S.progress = 0;
   S.steps = route.steps ?? [];
+  locateStepsOnRoute(S.steps);
   S.stepIndex = S.steps.length > 1 && /yola çıkın/i.test(S.steps[0].instruction) ? 1 : 0;
   S.stepAnn = { far: false, near: false };
   S.minStepDist = Infinity;
   S.offHits = 0;
+}
+
+/**
+ * Her talimatın rota üzerindeki yerini (başlangıçtan metre: step.along) bulur. Dönüşe kalan mesafe artık kuş
+ * uçuşu değil YOL BOYUNCA ölçülür: virajlı yolda/kavşak yakınında talimat erken geçilmiyor, "300 m sonra"
+ * gerçekten 300 m oluyor. Talimatlar sıralı olduğundan arama bir öncekinin bulunduğu yerden ileriye yapılır;
+ * rota aynı noktadan iki kez geçse bile (dönüş/yonca kavşak) doğru geçiş seçilir.
+ */
+function locateStepsOnRoute(steps) {
+  const n = S.coords.length;
+  let from = 0;
+  for (const step of steps) {
+    step.along = null;
+    if (!step.location || n < 2) continue;
+    let best = { dist: Infinity, i: from, t: 0 };
+    for (let i = from; i < n - 1; i++) {
+      const r = projectOnSegment(step.location[0], step.location[1], S.coords[i], S.coords[i + 1]);
+      if (r.dist < best.dist) best = { dist: r.dist, i, t: r.t };
+      else if (best.dist < 12) break; // yakın eşleşme bulundu ve uzaklaşmaya başladı: ilk geçiş budur
+    }
+    if (best.dist < 60) {
+      step.along = S.cum[best.i] + (S.cum[best.i + 1] - S.cum[best.i]) * best.t;
+      from = best.i;
+    }
+  }
 }
 
 /** Noktanın bir doğru parçasına izdüşümü: {dist (m), t (0-1), lat, lon}. */
@@ -1209,9 +1310,13 @@ function updateProgress(pos) {
   return best.dist;
 }
 
+/** Araç rotada mı (yol boyu mesafe kullanılabilir mi)? */
+const onRouteForAlong = (step) => step?.along != null && S.navActive && S.snap && S.snap.dist <= 60;
+
 function distanceToNextStep(pos) {
   const step = S.steps[S.stepIndex];
   if (!step) return null;
+  if (onRouteForAlong(step)) return Math.max(0, step.along - S.snap.along);
   return haversineM(pos.latitude, pos.longitude, step.location[0], step.location[1]);
 }
 
@@ -1241,7 +1346,8 @@ function renderGuidance(pos) {
 
   const step = S.steps[S.stepIndex];
   if (!step) return;
-  const d = haversineM(pos.latitude, pos.longitude, step.location[0], step.location[1]);
+  const alongMode = onRouteForAlong(step);
+  const d = distanceToNextStep(pos);
   setText('ndv-turn-distance', formatMeters(d));
   setText('ndv-turn-instruction', step.instruction);
   setText('ndv-turn-road', step.name ? step.name : '');
@@ -1262,9 +1368,10 @@ function renderGuidance(pos) {
     say(`${formatMeters(d).replace('km', 'kilometre').replace(' m', ' metre')} sonra ${instruction}.`);
   }
 
-  // Dönüş geçildi mi? Yakın bir noktadan sonra uzaklaşmaya başladıysak sonraki adıma geç.
+  // Dönüş geçildi mi? Rotadaysa: manevra noktasına yol boyunca varıldı. Rota dışındaysa (yedek): yakın bir
+  // noktadan sonra uzaklaşmaya başladık.
   S.minStepDist = Math.min(S.minStepDist, d);
-  const passed = d < 28 || (S.minStepDist < 70 && d > S.minStepDist + 35);
+  const passed = alongMode ? d < 8 : (d < 28 || (S.minStepDist < 70 && d > S.minStepDist + 35));
   if (passed && !isArrive) {
     S.stepIndex += 1;
     S.stepAnn = { far: false, near: false };
@@ -1346,13 +1453,42 @@ function fitRouteInView(duration) {
   S.map.fitBounds(bounds, { padding: { top: 120, bottom: 50, left: 50, right: 80 }, duration, maxZoom: 16 });
 }
 
+/**
+ * Rota servislerine verilecek gidiş yönü: yalnızca araç gerçekten hareket ediyorsa ve yön biliniyorsa.
+ * Rota, aracın baktığı yönden başlar (bölünmüş yolda karşı şeritten başlayıp U dönüşü istemez).
+ */
+function routingHeading() {
+  return S.headingKnown && (S.lastPos?.speedKmh ?? 0) > 5 ? S.heading : null;
+}
+
+/**
+ * Rota başlangıcı için TAZE konum: son konum 20 sn'den eskiyse (GPS kopmuş, uygulama arka plandaydı) yenisi
+ * en çok 4 sn beklenir. Eski konumdan rota çizilince araç rotanın dışında başlıyor, hemen yeniden rota oluyordu.
+ */
+function freshPosition(maxAgeMs = 20000, waitMs = 4000) {
+  const current = S.lastPos || getLastPosition();
+  if (current && Date.now() - (current.timestamp ?? 0) <= maxAgeMs) return Promise.resolve(current);
+  return new Promise((resolve) => {
+    let off = null;
+    const timer = setTimeout(() => { off?.(); resolve(S.lastPos || getLastPosition()); }, waitMs);
+    off = onPosition((p) => {
+      if (Date.now() - (p.timestamp ?? 0) > maxAgeMs) return;
+      clearTimeout(timer);
+      off?.();
+      resolve(p);
+    });
+  });
+}
+
 async function routeTo(dest, { optimize = false } = {}) {
-  const from = S.lastPos || getLastPosition();
-  if (!from) { msg('Konum henüz alınamadı.'); return; }
   S.pendingFavorite = null;
+  const stalePos = !S.lastPos || Date.now() - (S.lastPos.timestamp ?? 0) > 20000;
+  if (stalePos) msg('Güncel konum alınıyor…');
+  const from = await freshPosition();
+  if (!from) { msg('Konum henüz alınamadı.'); return; }
   msg('Rota hesaplanıyor…');
   try {
-    const routes = await getDrivingRoute({ lat: from.latitude, lon: from.longitude }, { lat: dest.lat, lon: dest.lon }, { destinationLabel: dest.label, via: S.stops, pass: S.stops.map((x) => Boolean(x.pass)), optimize });
+    const routes = await getDrivingRoute({ lat: from.latitude, lon: from.longitude }, { lat: dest.lat, lon: dest.lon }, { destinationLabel: dest.label, via: S.stops, pass: S.stops.map((x) => Boolean(x.pass)), optimize, heading: routingHeading() });
     if (!routes?.length) { msg('Rota bulunamadı. İnternet bağlantınızı kontrol edin.'); return; }
     if (routes.optimizedOrder?.length === S.stops.length) { S.stops = routes.optimizedOrder.map((i) => S.stops[i]); renderStops(); banner('Duraklar en iyi sıraya göre düzenlendi.', 3000); }
     S.dest = dest;
@@ -1397,7 +1533,7 @@ function applyRouteChoice(index) {
   });
   setText('ndv-sum-label', `${S.dest?.label ?? ''}${S.stops.length ? ` (+${S.stops.length} durak)` : ''}`);
   setText('ndv-sum-dist', formatDistKm(best.distanceKm));
-  setText('ndv-sum-dur', `${Math.max(1, Math.round(best.durationMinutes))} dk${best.trafficDelayMin >= 2 ? ` · trafik +${Math.round(best.trafficDelayMin)} dk` : ''} · ${best.source === 'tomtom' ? 'TomTom' : 'OSM'}`);
+  setText('ndv-sum-dur', `${Math.max(1, Math.round(best.durationMinutes))} dk${best.trafficDelayMin >= 2 ? ` · trafik +${Math.round(best.trafficDelayMin)} dk` : ''} · ${best.source === 'google' ? 'Google' : best.source === 'tomtom' ? 'TomTom' : 'OSM'}`);
   setText('ndv-stat-dist', best.distanceKm.toFixed(best.distanceKm < 10 ? 1 : 0));
   setText('ndv-stat-eta', formatEta(best.durationMinutes));
   renderAlternatives();
@@ -1429,7 +1565,7 @@ async function checkFasterRoute() {
   S.fasterBusy = true;
   try {
     const here = S.lastPos;
-    const routes = await getDrivingRoute({ lat: here.latitude, lon: here.longitude }, { lat: S.dest.lat, lon: S.dest.lon }, { destinationLabel: S.dest.label, cache: false });
+    const routes = await getDrivingRoute({ lat: here.latitude, lon: here.longitude }, { lat: S.dest.lat, lon: S.dest.lon }, { destinationLabel: S.dest.label, cache: false, via: S.stops, pass: S.stops.map((x) => Boolean(x.pass)), heading: routingHeading() });
     if (!routes?.length || !S.navActive) return;
     const remainingM = Math.max(1, S.total - (S.cum[S.progress] ?? 0));
     const remainingMin = (S.route.durationMinutes || 0) * (remainingM / S.total);
@@ -1487,7 +1623,7 @@ async function reroute() {
       const from = S.headingKnown && ahead > 5
         ? { latitude: cur.latitude + (ahead * Math.cos(rad)) / 110540, longitude: cur.longitude + (ahead * Math.sin(rad)) / (111320 * Math.cos((cur.latitude * Math.PI) / 180)) }
         : cur;
-      routes = await getDrivingRoute({ lat: from.latitude, lon: from.longitude }, { lat: S.dest.lat, lon: S.dest.lon }, { destinationLabel: S.dest.label, cache: false, fast: true, via: S.stops, pass: S.stops.map((x) => Boolean(x.pass)) });
+      routes = await getDrivingRoute({ lat: from.latitude, lon: from.longitude }, { lat: S.dest.lat, lon: S.dest.lon }, { destinationLabel: S.dest.label, cache: false, fast: true, via: S.stops, pass: S.stops.map((x) => Boolean(x.pass)), heading: routingHeading() });
       if (!routes?.length && attempt < 2) await new Promise((r) => setTimeout(r, 800));
     }
     if (routes?.length) {
@@ -1658,10 +1794,26 @@ const sourceBadge = (x) => (SOURCE_LABELS[x.source] ? `<i class="ndv-src ndv-src
 const escapeHtml = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const formatKm = (km) => (km === null || km === undefined ? '' : km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(km < 10 ? 1 : 0)} km`);
 
-async function chooseDestination(x) {
-  const label = x.title || String(x.label || '').split(',')[0];
+/**
+ * Google yazarken önerisinin koordinatı yoktur (yalnızca yer kimliği): seçilince konumu alınır. Diğer
+ * kaynakların sonuçları olduğu gibi döner.
+ * @returns {Promise<object|null>}
+ */
+async function resolveItem(x) {
+  if (Number.isFinite(x?.lat) && Number.isFinite(x?.lon)) return x;
+  if (!x?.placeId) return null;
+  msg('Konum alınıyor…');
+  const loc = await googlePlaceLocation(x.placeId);
+  if (!loc) { banner('Seçilen yerin konumu alınamadı. Tekrar deneyin.', 4000); return null; }
+  return { ...x, lat: loc.lat, lon: loc.lon, subtitle: x.subtitle || loc.address };
+}
+
+async function chooseDestination(picked) {
+  const label = picked.title || String(picked.label || '').split(',')[0];
   el('ndv-input').value = label;
   show('ndv-suggestions', 'none');
+  const x = await resolveItem(picked);
+  if (!x) return;
   saveRecent(x);
   await routeTo({ lat: x.lat, lon: x.lon, label: [x.title, x.subtitle].filter(Boolean).join(', ').split(',').slice(0, 3).join(', ') || label });
 }
@@ -1683,7 +1835,7 @@ function renderSuggestions(items, { chips = false, heading = '', googleQuery = '
   show('ndv-suggestions', 'block');
   box.querySelectorAll('.ndv-sug[data-i]').forEach((button) => {
     button.onclick = (e) => {
-      if (e.target?.dataset?.add) { addStop(items[Number(button.dataset.i)]); return; }
+      if (e.target?.dataset?.add) { void resolveItem(items[Number(button.dataset.i)]).then((it) => { if (it) addStop(it); }); return; }
       const del = e.target?.dataset?.del;
       if (del) { void removeFavoriteLocation(del).then(showIdleSuggestions); return; }
       void chooseDestination(items[Number(button.dataset.i)]);
@@ -1740,7 +1892,11 @@ function detectCategory(query) {
   return null;
 }
 
-function search(query) {
+/**
+ * Arama kutusu. Yazarken: Google yazarken önerisi (Google Haritalar'daki kutuyla aynı kaynak) + OpenStreetMap +
+ * TomTom birlikte. "Ara"/Enter (explicit): Google metin araması da yapılır (daha çok sonuç, koordinatlı).
+ */
+function search(query, { explicit = false } = {}) {
   const seq = ++S.searchSeq;
   clearTimeout(S.searchTimer);
   if (!query || query.length < 2) { if (!query) showIdleSuggestions(); else show('ndv-suggestions', 'none'); return; }
@@ -1749,9 +1905,9 @@ function search(query) {
   S.searchTimer = setTimeout(async () => {
     try {
       renderSuggestions([], { googleQuery: query, heading: 'Aranıyor…' });
-      let results = await searchAddress(query, 6, null, (partial) => {
+      let results = await searchAddress(query, 8, null, (partial) => {
         if (seq === S.searchSeq && partial.length) renderSuggestions(partial, { googleQuery: query });
-      });
+      }, { autocomplete: !explicit });
       let heading = '';
       if (!results.length) {
         const words = query.split(/\s+/).filter(Boolean);
@@ -1767,14 +1923,14 @@ function search(query) {
           heading = named.length ? '' : 'Tam eşleşme yok; yakındaki benzer yerler';
         }
         // 2) hâlâ boşsa son kelimeyi atıp tekrar dene ("Karabalık avm" -> "Karabalık")
-        if (!results.length && words.length > 1) results = await searchAddress(words.slice(0, -1).join(' '), 6);
+        if (!results.length && words.length > 1) results = await searchAddress(words.slice(0, -1).join(' '), 8, null, null, { autocomplete: !explicit });
       }
       if (seq !== S.searchSeq) return;
       renderSuggestions(results, { googleQuery: query, heading });
     } catch (error) {
       logWarn('navigation', 'Adres araması başarısız', error);
     }
-  }, hasGooglePlaces() ? 650 : 280);
+  }, explicit ? 0 : hasGooglePlaces() ? 350 : 280);
 }
 
 /** Favori yer çipleri (Ev/İş dışındakiler) + haritada ★ işaretleri; favoriler değişince yenilenir. */
@@ -1849,13 +2005,18 @@ function startFavoritePicker(id) {
 function bindEvents() {
   el('ndv-input')?.addEventListener('input', (e) => search(e.target.value.trim()));
   el('ndv-input')?.addEventListener('focus', (e) => { if (!e.target.value.trim()) showIdleSuggestions(); });
-  el('ndv-search-btn')?.addEventListener('click', () => { const q = el('ndv-input')?.value.trim(); if (q) search(q); });
+  el('ndv-search-btn')?.addEventListener('click', () => { const q = el('ndv-input')?.value.trim(); if (q) search(q, { explicit: true }); });
+  el('ndv-input')?.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    const q = e.target.value.trim();
+    if (q) { e.preventDefault(); search(q, { explicit: true }); }
+  });
   el('ndv-clear-search')?.addEventListener('click', () => { const i = el('ndv-input'); if (i) { i.value = ''; i.focus(); } showIdleSuggestions(); });
   el('ndv-follow-btn')?.addEventListener('click', () => setFollow(true));
   el('ndv-sat-btn')?.addEventListener('click', toggleSatellite);
   el('ndv-traffic-btn')?.addEventListener('click', toggleTraffic);
   el('ndv-base-btn')?.addEventListener('click', toggleBaseMap);
-  el('ndv-base-btn')?.classList.toggle('active', wantsTomTom());
+  el('ndv-base-btn')?.classList.toggle('active', getPreferredMapBase() !== 'osm');
   el('ndv-fuel-btn')?.addEventListener('click', toggleFuel);
   onFuelStationCacheUpdate(() => { if (S.fuelOn) renderFuelMarkers(); });
   el('ndv-voice-btn')?.addEventListener('click', () => {

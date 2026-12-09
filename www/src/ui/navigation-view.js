@@ -18,7 +18,11 @@ import { openOfflineRegionPanel } from './offline-region-panel.js';
 import { bindTapRouteMode } from './navigation-tap-route.js';
 import { getFuelStationCache, onFuelStationCacheUpdate, forceRefreshFuelStationCache } from '../maps/fuel-station-cache.js';
 import { registerRefreshHandler } from '../core/refresh-registry.js';
-import { hasTomTom, getTomTomKey } from '../maps/tomtom-places.js';
+import { getTomTomKey } from '../maps/tomtom-places.js';
+import {
+  getPreferredMapBase, nextMapBase, getCachedGoogleTileSession, ensureGoogleTileSession, googleTileUrlTemplate,
+  noteGoogleTileRequest, GOOGLE_TILES_ATTRIBUTION,
+} from '../maps/google-map-tiles.js';
 import { renderFuelPanel, clearFuelPanel, requestFuelFit } from './navigation-fuel-panel.js';
 import { mountGpsDetailCard } from './components/gps-detail-card.js';
 import { iconMarkup } from './icons.js';
@@ -87,18 +91,40 @@ export function initNavigationView() {
   }
 
   map = L.map(mapElement, { center: DEFAULT_CENTER, zoom: 6, zoomControl: true, attributionControl: true });
-  // Haritanın kendisi de en güncel kaynaktan: TomTom anahtarı varsa TomTom karoları, yoksa/hata verirse OpenStreetMap.
+  // Haritanın kendisi de en güncel kaynaktan: Google (anahtar + Map Tiles API) > TomTom > OpenStreetMap.
+  // Navigasyon sekmesindeki 🗺 seçimiyle ortak; bir kaynak hata verirse sıradakine geçilir.
   const OSM_URL = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
-  let tomtomPreferred = true;
-  try { tomtomPreferred = localStorage.getItem('sda.nav.base') !== 'osm'; } catch { /* önemsiz */ }
-  const useTomTom = hasTomTom() && tomtomPreferred; // Navigasyon sekmesindeki 🗺 seçimiyle ortak
-  const streetLayer = L.tileLayer(useTomTom ? `https://api.tomtom.com/map/1/tile/basic/main/{z}/{x}/{y}.png?key=${getTomTomKey()}&tileSize=256` : OSM_URL, {
-    attribution: useTomTom ? '© TomTom, © OpenStreetMap katkıda bulunanlar' : '© OpenStreetMap katkıda bulunanlar', maxZoom: 19, crossOrigin: true,
-  }).addTo(map);
+  const TOMTOM_URL = () => `https://api.tomtom.com/map/1/tile/basic/main/{z}/{x}/{y}.png?key=${getTomTomKey()}&tileSize=256`;
+  const ATTRIBUTION = { google: GOOGLE_TILES_ATTRIBUTION, tomtom: '© TomTom, © OpenStreetMap katkıda bulunanlar', osm: '© OpenStreetMap katkıda bulunanlar' };
+  const urlFor = (base) => (base === 'google' ? googleTileUrlTemplate(getCachedGoogleTileSession()) : base === 'tomtom' ? TOMTOM_URL() : OSM_URL);
+  const wantedBase = getPreferredMapBase();
+  let activeBase = wantedBase === 'google' && !getCachedGoogleTileSession() ? nextMapBase('google') : wantedBase;
+  const streetLayer = L.tileLayer(urlFor(activeBase), { attribution: ATTRIBUTION[activeBase], maxZoom: 19, crossOrigin: true }).addTo(map);
 
-  let tomtomErrors = 0;
+  let baseErrors = 0;
+  const switchBase = (base) => {
+    if (base === activeBase) return;
+    map.attributionControl?.removeAttribution(ATTRIBUTION[activeBase]);
+    activeBase = base;
+    baseErrors = 0;
+    streetLayer.options.attribution = ATTRIBUTION[base];
+    map.attributionControl?.addAttribution(ATTRIBUTION[base]);
+    streetLayer.setUrl(urlFor(base));
+  };
+  if (wantedBase === 'google' && activeBase !== 'google') {
+    void ensureGoogleTileSession().then((session) => { if (session) switchBase('google'); });
+  }
+  // Google karo istekleri sayılır: aylık ücretsiz sınır dolarsa yedek kaynağa geçilir.
+  streetLayer.on('tileloadstart', () => {
+    if (activeBase === 'google' && !noteGoogleTileRequest()) switchBase(nextMapBase('google'));
+  });
+  streetLayer.on('tileload', () => { baseErrors = 0; });
   streetLayer.on('tileerror', () => {
-    if (useTomTom && ++tomtomErrors === 3) { streetLayer.setUrl(OSM_URL); logWarn('navigation-view', 'TomTom karoları yüklenemedi; OpenStreetMap kullanılıyor'); }
+    if (activeBase !== 'osm' && ++baseErrors === 3) {
+      const fallback = nextMapBase(activeBase);
+      logWarn('navigation-view', `${activeBase} karoları yüklenemedi; ${fallback} kullanılıyor`);
+      switchBase(fallback);
+    }
     const statusEl = container.querySelector('[data-status]');
     if (statusEl && !statusEl.textContent) statusEl.textContent = 'Harita karoları yüklenemedi. İnternet bağlantınızı kontrol edin.';
   });

@@ -14,7 +14,7 @@
 
 import { logWarn } from '../core/logger.js';
 import { getLastPosition } from '../core/gps-tracker.js';
-import { googleTextSearch, hasGooglePlaces } from './google-places.js';
+import { googleTextSearch, googleAutocomplete, hasGooglePlaces } from './google-places.js';
 import { tomtomSearch, hasTomTom } from './tomtom-places.js';
 import { runOverpassQuery } from './overpass-client.js';
 import { haversineDistanceKm } from '../trip/geo-utils.js';
@@ -32,6 +32,8 @@ const PHOTON_ENDPOINT = 'https://photon.komoot.io/api/';
  * @property {number} lat
  * @property {number} lon
  * @property {number|null} distanceKm - Bulunduğun konuma uzaklık (konum biliniyorsa).
+ * @property {string} [placeId] - Google önerisi: koordinatı henüz yok (lat/lon tanımsız); seçilince
+ *   googlePlaceLocation(placeId) ile alınır.
  */
 
 async function fetchJson(url, timeoutMs = 5000) {
@@ -104,9 +106,12 @@ function searchRecents(query) {
  * @param {string} query - En az 2 karakter.
  * @param {number} [limit=5]
  * @param {{lat:number, lon:number}|null} [nearOverride] - Verilmezse son GPS konumu kullanılır.
+ * @param {((items: AddressSuggestion[]) => void)|null} [onPartial]
+ * @param {{autocomplete?: boolean}} [options] - autocomplete: Google için yazarken öneri (Autocomplete) kullanılır;
+ *   Google sonuçlarında koordinat olmayabilir (placeId ile çözülür). Kapalıysa Google metin araması (koordinatlı).
  * @returns {Promise<AddressSuggestion[]>}
  */
-export async function searchAddress(query, limit = 5, nearOverride = null, onPartial = null) {
+export async function searchAddress(query, limit = 5, nearOverride = null, onPartial = null, { autocomplete = false } = {}) {
   const trimmed = query.trim();
   if (trimmed.length < 2) return [];
   const pos = getLastPosition();
@@ -116,7 +121,8 @@ export async function searchAddress(query, limit = 5, nearOverride = null, onPar
     searchPhoton(trimmed, limit, near),
     searchNominatim(trimmed, limit, near),
     searchOverpassNamed(trimmed, near),
-    hasGooglePlaces() ? googleTextSearch(trimmed, near, 8).then((rs) => rs.map((r) => ({ ...r, source: 'google' }))) : Promise.resolve([]),
+    !hasGooglePlaces() ? Promise.resolve([])
+      : (autocomplete ? googleAutocomplete(trimmed, near, 8) : googleTextSearch(trimmed, near, 8)).then((rs) => rs.map((r) => ({ ...r, source: 'google' }))),
     hasTomTom() ? tomtomSearch(trimmed, near, 8).then((rs) => rs.map((r) => ({ ...r, source: 'tomtom' }))) : Promise.resolve([]),
   ];
   const collected = [...searchRecents(trimmed)];
@@ -128,8 +134,9 @@ export async function searchAddress(query, limit = 5, nearOverride = null, onPar
     const seen = new Set();
     const scored = [];
     for (const r of collected) {
-      if (!Number.isFinite(r.lat) || !Number.isFinite(r.lon)) continue;
-      const key = `${norm(r.title)}|${r.lat.toFixed(3)}|${r.lon.toFixed(3)}`;
+      const unresolved = Boolean(r.placeId) && !Number.isFinite(r.lat);
+      if (!unresolved && (!Number.isFinite(r.lat) || !Number.isFinite(r.lon))) continue;
+      const key = unresolved ? `${norm(r.title)}|${r.placeId}` : `${norm(r.title)}|${r.lat.toFixed(3)}|${r.lon.toFixed(3)}`;
       if (seen.has(key)) continue;
       seen.add(key);
       const name = norm(r.title);
@@ -139,10 +146,12 @@ export async function searchAddress(query, limit = 5, nearOverride = null, onPar
       else if (name.startsWith(q)) rel = 2.5;
       else if (tokens.length && tokens.every((t) => full.includes(t))) rel = 2;
       else if (tokens.some((t) => full.includes(t))) rel = 1;
-      const distanceKm = near ? haversineDistanceKm(near.lat, near.lon, r.lat, r.lon) : null;
-      const score = rel * 100 - (distanceKm === null ? 0 : Math.min(distanceKm, 800) / 6)
+      const distanceKm = unresolved ? (r.distanceKm ?? null) : near ? haversineDistanceKm(near.lat, near.lon, r.lat, r.lon) : null;
+      // Google önerileri Google Haritalar'ın kendi sıralamasıyla gelir: metin uyumu tutmasa da (kısaltma, yazım hatası) üst sıralarda kalır.
+      const relBoost = r.source === 'google' && rel < 2 ? 2 : rel;
+      const score = relBoost * 100 - (distanceKm === null ? 0 : Math.min(distanceKm, 800) / 6)
         + (r.source === 'recent' ? 25 : 0) + (r.source === 'google' ? 40 : 0) + (r.source === 'tomtom' ? 30 : 0);
-      scored.push({ score, item: { label: [r.title, r.subtitle].filter(Boolean).join(', '), title: r.title, subtitle: r.subtitle, lat: r.lat, lon: r.lon, distanceKm, source: r.source } });
+      scored.push({ score, item: { label: [r.title, r.subtitle].filter(Boolean).join(', '), title: r.title, subtitle: r.subtitle, lat: r.lat, lon: r.lon, distanceKm, source: r.source, placeId: r.placeId } });
     }
     return scored.sort((a, b) => b.score - a.score).slice(0, limit).map((x) => x.item);
   };

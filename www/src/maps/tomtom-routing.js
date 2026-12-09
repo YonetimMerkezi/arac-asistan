@@ -87,10 +87,10 @@ function parseRoute(route, passFlags = []) {
 /**
  * @param {{lat:number, lon:number}} from
  * @param {{lat:number, lon:number}} to
- * @param {{alternatives?: boolean}} [options]
+ * @param {{alternatives?: boolean, heading?: number|null}} [options]
  * @returns {Promise<Array|null>} rota listesi (en hızlı önce) veya null
  */
-export async function tomtomRoutes(from, to, { alternatives = true, via = [], optimize = false, routeType = 'fastest', pass = [] } = {}) {
+export async function tomtomRoutes(from, to, { alternatives = true, via = [], optimize = false, routeType = 'fastest', pass = [], heading = null } = {}) {
   if (!hasTomTom() || !countRequest()) return null;
   const params = new URLSearchParams({
     key: getTomTomKey(),
@@ -103,6 +103,8 @@ export async function tomtomRoutes(from, to, { alternatives = true, via = [], op
     routeRepresentation: 'polyline',
   });
   if (optimize && via.length > 1) params.set('computeBestOrder', 'true');
+  // Aracın gidiş yönü: rota aracın baktığı yönden başlar (bölünmüş yolda karşı şeritten başlamaz).
+  if (Number.isFinite(heading)) params.set('vehicleHeading', String(Math.round(((heading % 360) + 360) % 360) % 360));
   ['speedLimit', 'lanes', 'traffic'].forEach((t) => params.append('sectionType', t));
   const pts = [from, ...via, to].map((p) => `${p.lat.toFixed(6)},${p.lon.toFixed(6)}`).join(':');
   const url = `https://api.tomtom.com/routing/1/calculateRoute/${pts}/json?${params}`;

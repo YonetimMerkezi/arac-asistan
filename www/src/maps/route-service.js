@@ -14,6 +14,7 @@ import { logWarn } from '../core/logger.js';
 import { saveRouteCache, getCachedRoute } from './route-cache.js';
 import { hasTomTom } from './tomtom-places.js';
 import { tomtomRoutes } from './tomtom-routing.js';
+import { googleRoutes, hasGoogleRoutes } from './google-routes.js';
 
 /** @type {string} OSRM halka açık sunucusu (yalnızca "driving" profili). */
 const DEFAULT_OSRM_ENDPOINT = 'https://router.project-osrm.org/route/v1/driving';
@@ -122,39 +123,54 @@ export async function getMultiPointRoute(waypoints) {
 
 /**
  * İki nokta arasında sürüş rotası (ve varsa alternatifleri) getirir.
+ *
+ * Kaynak sırası: Google Routes (Google anahtarı varsa: Google Haritalar'ın yol ağı, yeni yollar, canlı trafik)
+ * -> TomTom (anahtarı varsa: trafik, hız limiti, şerit) -> OSRM (OpenStreetMap). Biri yanıt vermezse sıradaki.
+ *
  * @param {{lat: number, lon: number}} from
  * @param {{lat: number, lon: number}} to
+ * @param {{via?: Array, pass?: boolean[], optimize?: boolean, fast?: boolean, cache?: boolean, destinationLabel?: string,
+ *   heading?: number|null}} [options] - heading: aracın gidiş yönü (derece, biliniyorsa). Tüm kaynaklara iletilir:
+ *   rota aracın baktığı yönden başlar; bölünmüş yolda karşı şeritten başlayıp gereksiz U dönüşü istenmez.
  * @returns {Promise<RouteResult[]|null>} İlk eleman EN İYİ rota - boşsa null.
  */
 export async function getDrivingRoute(from, to, options = {}) {
   try {
+    const via = options.via ?? [];
+    const pass = options.pass ?? [];
+    const heading = Number.isFinite(options.heading) ? ((options.heading % 360) + 360) % 360 : null;
+    const fast = options.fast === true;
+    const capFast = (promise) => (fast ? Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve(null), 3500))]) : promise);
+
     const runOsrm = async () => {
-      const via = options.via ?? [];
-      const coords = [from, ...via, to].map((p) => `${p.lon},${p.lat}`).join(';');
-      const data = await fetchRouteJson(`${coords}`
-        + `?overview=full&geometries=geojson&alternatives=${options.fast || via.length ? 'false' : 'true'}&steps=true`, { race: options.fast === true });
+      const points = [from, ...via, to];
+      const coords = points.map((p) => `${p.lon},${p.lat}`).join(';');
+      const base = `${coords}?overview=full&geometries=geojson&alternatives=${fast || via.length ? 'false' : 'true'}&steps=true`;
+      // Yön kısıtı (±60°) yol ağında karşılık bulamazsa OSRM rota vermez: o zaman kısıtsız tekrar denenir.
+      const bearings = heading !== null ? `&bearings=${Math.round(heading)},60${';'.repeat(points.length - 1)}` : '';
+      let data = await fetchRouteJson(base + bearings, { race: fast });
+      if (!data?.routes?.length && bearings) data = await fetchRouteJson(base, { race: fast });
       const routes = data?.routes ?? [];
-      return routes.length ? routes.map((r) => parseRoute(r, options.pass ?? [])) : null;
+      return routes.length ? routes.map((r) => parseRoute(r, pass)) : null;
     };
-    // Hızlı yeniden rotada OSRM da hemen başlar (TomTom gecikirse beklenmez); normal rotada yalnızca TomTom başarısızsa.
-    const osrmEarly = options.fast ? runOsrm() : null;
+    // Hızlı yeniden rotada OSRM da hemen başlar (öncelikli kaynak gecikirse beklenmez); normal rotada yalnızca diğerleri başarısızsa.
+    const osrmEarly = fast ? runOsrm() : null;
 
     let parsedRoutes = null;
-    let shortP = null;
-    if (hasTomTom()) {
-      // TomTom (trafik, hız limiti, şerit, yol adı) tercih edilir; hızlı yeniden rotada en çok 3,5 sn beklenir, sonra OSRM'e düşülür.
-      const tt = tomtomRoutes(from, to, { alternatives: options.fast !== true, via: options.via ?? [], optimize: options.optimize === true, pass: options.pass ?? [] });
-      // Normal rotada ayrıca "en kısa" rota da istenir (en hızlıdan belirgin kısaysa üçüncü seçenek olarak eklenir).
-      shortP = !options.fast && !(options.via ?? []).length ? tomtomRoutes(from, to, { alternatives: false, routeType: 'shortest' }) : null;
-      parsedRoutes = options.fast
-        ? await Promise.race([tt, new Promise((resolve) => setTimeout(() => resolve(null), 3500))])
-        : await tt;
+    if (hasGoogleRoutes()) {
+      parsedRoutes = await capFast(googleRoutes(from, to, { alternatives: !fast, via, pass, optimize: options.optimize === true, heading }));
     }
-    if (parsedRoutes?.length && !options.fast && hasTomTom()) {
-      const shortRoutes = await shortP;
-      const sh = shortRoutes?.[0];
-      const minKm = Math.min(...parsedRoutes.map((r) => r.distanceKm));
-      if (sh && sh.distanceKm < minKm - 0.1) { sh.tag = 'En kısa'; parsedRoutes = [...parsedRoutes.slice(0, 2), sh]; }
+    if (!parsedRoutes?.length && hasTomTom() && !(fast && hasGoogleRoutes())) {
+      // TomTom (trafik, hız limiti, şerit, yol adı); hızlı yeniden rotada en çok 3,5 sn beklenir, sonra OSRM'e düşülür.
+      const tt = tomtomRoutes(from, to, { alternatives: !fast, via, optimize: options.optimize === true, pass, heading });
+      // Normal rotada ayrıca "en kısa" rota da istenir (en hızlıdan belirgin kısaysa üçüncü seçenek olarak eklenir).
+      const shortP = !fast && !via.length ? tomtomRoutes(from, to, { alternatives: false, routeType: 'shortest', heading }) : null;
+      parsedRoutes = await capFast(tt);
+      if (parsedRoutes?.length && shortP) {
+        const sh = (await shortP)?.[0];
+        const minKm = Math.min(...parsedRoutes.map((r) => r.distanceKm));
+        if (sh && sh.distanceKm < minKm - 0.1) { sh.tag = 'En kısa'; parsedRoutes = [...parsedRoutes.slice(0, 2), sh]; }
+      }
     }
     if (!parsedRoutes?.length) parsedRoutes = await (osrmEarly ?? runOsrm());
     if (!parsedRoutes?.length) return null;
@@ -180,7 +196,7 @@ function parseRoute(osrmRoute, pass = []) {
   const steps = legs
     .flatMap((leg, li) => (leg.steps ?? []).map((step) => ({ step, mid: li < legs.length - 1 && step.maneuver.type === 'arrive', legIndex: li })))
     .map(({ step, mid, legIndex }) => ({
-      instruction: mid ? (pass[legIndex] ? null : 'Durağa ulaştınız') : translateManeuver(step.maneuver),
+      instruction: mid ? (pass[legIndex] ? null : 'Durağa ulaştınız') : translateManeuver(step.maneuver, step.maneuver.exit),
       distanceMeters: step.distance,
       name: step.name || '',
       exit: step.maneuver.exit ?? null,
@@ -197,22 +213,6 @@ function parseRoute(osrmRoute, pass = []) {
   };
 }
 
-/** @type {Record<string, string>} OSRM manevra tipi -> Türkçe fiil. */
-const MANEUVER_VERBS = {
-  turn: 'dönün',
-  'new name': 'yolda devam edin',
-  depart: 'yola çıkın',
-  arrive: 'hedefe ulaştınız',
-  merge: 'yola katılın',
-  'on ramp': 'rampaya girin',
-  'off ramp': 'rampadan çıkın',
-  fork: 'ayrımda ilerleyin',
-  'end of road': 'yol sonunda dönün',
-  roundabout: 'kavşağa girin',
-  rotary: 'kavşağa girin',
-  continue: 'devam edin',
-};
-
 /** @type {Record<string, string>} OSRM yön (modifier) -> Türkçe. */
 const MANEUVER_DIRECTIONS = {
   left: 'sola',
@@ -221,25 +221,45 @@ const MANEUVER_DIRECTIONS = {
   'slight right': 'hafif sağa',
   'sharp left': 'keskin sola',
   'sharp right': 'keskin sağa',
-  straight: 'düz',
-  uturn: 'U dönüşü yapıp geri',
 };
 
+const capitalize = (s) => s.charAt(0).toLocaleUpperCase('tr-TR') + s.slice(1);
+
 /**
- * OSRM'in maneuver nesnesini kısa bir Türkçe sesli talimata çevirir.
+ * OSRM'in maneuver nesnesini kısa bir Türkçe sesli talimata çevirir. Talimat metni Google/TomTom kaynaklarıyla
+ * aynı kalıptadır (ok simgesi metinden seçilir). Eskiden "Düz dönün", "Sağa yolda devam edin" gibi bozuk
+ * cümleler çıkıyor, yönsüz "yola katılın"/kavşak adımları ise hiç söylenmiyordu.
  * @param {{type: string, modifier?: string}} maneuver
- * @returns {string|null} Seslendirilecek değilse (ör. çok küçük ara adımlar) null.
+ * @param {number|null} [exit] - Kavşak çıkış numarası.
+ * @returns {string|null} Gerçek bir manevra değilse (ör. yalnızca yol adı değişti) null.
  */
-function translateManeuver(maneuver) {
-  const verb = MANEUVER_VERBS[maneuver.type];
-  if (!verb) return null;
-
-  if (maneuver.type === 'depart' || maneuver.type === 'arrive') {
-    return verb.charAt(0).toUpperCase() + verb.slice(1);
+export function translateManeuver(maneuver, exit = null) {
+  const type = maneuver?.type;
+  const mod = maneuver?.modifier;
+  const dir = mod ? MANEUVER_DIRECTIONS[mod] : null;
+  switch (type) {
+    case 'depart': return 'Yola çıkın';
+    case 'arrive': return 'Hedefe ulaştınız';
+    case 'turn':
+    case 'end of road':
+      if (mod === 'uturn') return 'U dönüşü yapın';
+      if (!dir) return mod === 'straight' ? 'Düz devam edin' : null;
+      return type === 'end of road' ? `Yol sonunda ${dir} dönün` : `${capitalize(dir)} dönün`;
+    case 'new name':
+    case 'continue':
+      // Yalnızca yol adı değişti / düz devam: manevra değil. Belirgin yön değişimi varsa bildirilir.
+      if (mod === 'uturn') return 'U dönüşü yapın';
+      return dir && !dir.startsWith('hafif') ? `${capitalize(dir)} devam edin` : null;
+    case 'merge': return 'Yola katılın';
+    case 'on ramp': return dir ? `${capitalize(dir.startsWith('hafif') ? dir : `hafif ${dir.replace('keskin ', '')}`)}, rampaya girin` : 'Rampaya girin';
+    case 'off ramp': return dir ? `${capitalize(dir.startsWith('hafif') ? dir : `hafif ${dir.replace('keskin ', '')}`)}, çıkıştan çıkın` : 'Çıkıştan çıkın';
+    case 'fork': return dir ? `Ayrımda ${dir.startsWith('hafif') ? dir : `hafif ${dir.replace('keskin ', '')}`} devam edin` : 'Ayrımda devam edin';
+    case 'roundabout':
+    case 'rotary':
+    case 'roundabout turn':
+      return Number.isFinite(exit) && exit > 0 ? `Kavşakta ${exit}. çıkıştan çıkın` : 'Kavşağa girin';
+    default: return null;
   }
-
-  const direction = maneuver.modifier ? MANEUVER_DIRECTIONS[maneuver.modifier] : null;
-  return direction ? `${direction.charAt(0).toUpperCase() + direction.slice(1)} ${verb}` : null;
 }
 
 
