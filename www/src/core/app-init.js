@@ -12,11 +12,11 @@ import { initTts } from '../voice/tts.js';
 import { initDashboardConfigStore } from './dashboard-config-store.js';
 import { logError, logInfo, logWarn } from './logger.js';
 import { initBluetoothManager, tryAutoConnect, getState as getBluetoothState, onStateChange as onBluetoothStateChange } from '../bluetooth/bluetooth-manager.js';
-import { attachElm327Transport, detachElm327Transport, runInitSequence, discoverSupportedPids, readVin, readFuelType } from '../obd/elm327.js';
+import { attachElm327Transport, detachElm327Transport, runInitSequence, discoverSupportedPids, readVin, readFuelType, readProtocolNumber, resetAdapterCapabilities } from '../obd/elm327.js';
 import { setEcuStatus, getEcuStatus, onEcuStatusChange } from '../obd/ecu-connection-store.js';
-import { setVehicleInfo } from './vehicle-info-store.js';
+import { setVehicleInfo, getVehicleInfo } from './vehicle-info-store.js';
 import { initDashboardView } from '../ui/dashboard-view.js';
-import { speakConnectionGreeting } from '../voice/greeting.js';
+import { readGreetingValues, speakConnectionGreeting } from '../voice/greeting.js';
 import { speak } from '../voice/tts.js';
 import { initVoiceAlerts } from '../voice/voice-alerts.js';
 import { initVoiceCommands } from '../voice/voice-commands.js';
@@ -46,6 +46,28 @@ import { initFirebaseSettingsPanel } from '../ui/settings-firebase-panel.js';
 
 let elm327InitializedForThisConnection = false;
 let isVehicleConnectionVerified = false;
+
+/** Her Bluetooth bağlanma/kopmada artar: eski bağlantının yarım kalan başlatma döngüsü yenisine karışmasın. */
+let connectionGeneration = 0;
+
+/**
+ * Araç oturumu: aynı adaptöre kısa kopmalardan sonra yeniden bağlanmak AYNI sürüştür - karşılama, bakım
+ * hatırlatması ve "araç bağlandı" bildirimi tekrarlanmaz, araç bilgisi yeniden okunmaz.
+ */
+const SESSION_GAP_MS = 10 * 60 * 1000;
+/** Bağlantı bu süre içinde geri gelirse "Araç bağlantısı kesildi" denmez (sürüşteki kısa kopmalar). */
+const DISCONNECT_ANNOUNCE_DELAY_MS = 20000;
+const session = { deviceAddress: null, greeted: false, lastVerifiedAt: 0 };
+let disconnectAnnounceTimer = null;
+let maintenanceChecked = false;
+
+const protocolKey = (address) => `sda.obd.protocol.${address ?? 'x'}`;
+function getStoredProtocol(address) {
+  try { return localStorage.getItem(protocolKey(address)); } catch { return null; }
+}
+function storeProtocol(address, protocol) {
+  try { if (protocol) localStorage.setItem(protocolKey(address), protocol); } catch { /* önemsiz */ }
+}
 
 window.addEventListener('error', (event) => {
   logError('app-init', 'Yakalanmamış hata', event.error ?? event.message);
@@ -103,20 +125,25 @@ async function bootstrap() {
     initSpeedCameraService();
     initSpeedWarning();
     await initAverageSpeedCorridor();
-    void checkMaintenanceDue();
+    // Bakım hatırlatması da bir sesli karşılamadır: ECU doğrulanınca okunur (bkz. completeVerifiedConnection).
     void initBackgroundService();
 
     onBluetoothStateChange((state) => {
       if (state.status === 'connected' && !elm327InitializedForThisConnection) {
         elm327InitializedForThisConnection = true;
-        void notifyVehicleConnected(state.deviceName ?? state.deviceAddress);
-        void initializeElm327AndVoice();
+        connectionGeneration += 1;
+        void initializeElm327AndVoice(connectionGeneration, state.deviceAddress, state.deviceName);
       } else if (state.status !== 'connected') {
+        if (elm327InitializedForThisConnection) connectionGeneration += 1;
         elm327InitializedForThisConnection = false;
-        setEcuStatus('idle');
+        if (getEcuStatus().status !== 'idle') setEcuStatus('idle');
         if (isVehicleConnectionVerified) {
           isVehicleConnectionVerified = false;
-          void speak('Araç bağlantısı kesildi.');
+          session.lastVerifiedAt = Date.now();
+          clearTimeout(disconnectAnnounceTimer);
+          disconnectAnnounceTimer = setTimeout(() => {
+            if (!isVehicleConnectionVerified) void speak('Araç bağlantısı kesildi.');
+          }, DISCONNECT_ANNOUNCE_DELAY_MS);
         }
       }
     });
@@ -130,31 +157,42 @@ async function bootstrap() {
   }
 }
 
-async function initializeElm327AndVoice() {
+/**
+ * ELM327'yi başlatır, ECU'yu GERÇEK veriyle doğrular; doğrulanınca göstergeler hemen akar, sesli karşılama
+ * ARDINDAN (beklenmeden) okunur. ECU doğrulanmadıkça sesli asistan hiçbir şey söylemez.
+ * @param {number} generation - Bu bağlantının numarası; bağlantı yenilenirse eski döngü kendiliğinden biter.
+ * @param {string|null} deviceAddress
+ * @param {string|null} deviceName
+ */
+async function initializeElm327AndVoice(generation, deviceAddress, deviceName) {
   const MAX_ATTEMPTS = 3;
-  const RETRY_DELAY_MS = 4000;
+  const RETRY_DELAY_MS = 3000;
+  const stale = () => generation !== connectionGeneration || getBluetoothState().status !== 'connected';
+  const resume = session.greeted && session.deviceAddress === deviceAddress && Date.now() - session.lastVerifiedAt < SESSION_GAP_MS;
+  if (session.deviceAddress !== deviceAddress) resetAdapterCapabilities();
   setEcuStatus('handshaking');
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
     try {
       attachElm327Transport();
-      await runInitSequence();
-      const [supportedPids, vin, fuelType] = await Promise.all([
-        discoverSupportedPids(),
-        readVin(),
-        readFuelType(),
-      ]);
-      setVehicleInfo({ supportedPids, vin, fuelType });
-      logInfo('app-init', `Araç bilgileri alındı (deneme ${attempt}/${MAX_ATTEMPTS})`, { supportedPidCount: supportedPids.length, vin, fuelType });
-      const verified = await speakConnectionGreeting(getOwnerName());
-      if (!verified) {
-        if (attempt < MAX_ATTEMPTS) { await sleep(RETRY_DELAY_MS); continue; }
+      await runInitSequence({ protocol: getStoredProtocol(deviceAddress) });
+      if (stale()) return;
+      const supportedPids = await discoverSupportedPids();
+      if (stale()) return;
+      if (supportedPids.length) setVehicleInfo({ supportedPids });
+      const values = await readGreetingValues();
+      if (stale()) return;
+      if (!values) {
+        if (attempt < MAX_ATTEMPTS) { await sleep(RETRY_DELAY_MS); if (stale()) return; continue; }
         setEcuStatus('failed', 'Kontak açık mı, motor çalışıyor mu kontrol edin');
         return;
       }
-      completeVerifiedConnection();
+      logInfo('app-init', `ECU doğrulandı (deneme ${attempt}/${MAX_ATTEMPTS}${resume ? ', kısa kopma sonrası devam' : ''})`, { supportedPidCount: supportedPids.length });
+      completeVerifiedConnection(deviceAddress);
+      void finishVehicleSession({ generation, deviceAddress, deviceName, values, resume });
       return;
     } catch (error) {
+      if (stale()) return;
       logError('app-init', `ELM327 başlatma sırasında hata (deneme ${attempt}/${MAX_ATTEMPTS})`, error);
       detachElm327Transport();
       stopListeningMode();
@@ -164,13 +202,48 @@ async function initializeElm327AndVoice() {
         return;
       }
       await sleep(RETRY_DELAY_MS);
+      if (stale()) return;
     }
   }
 }
 
+/**
+ * ECU doğrulandıktan SONRA: protokolü sonraki bağlantı için saklar, araç bilgisini (gerekirse) okur ve oturumun
+ * ilk doğrulamasıysa karşılamayı, "araç bağlandı" bildirimini ve bakım hatırlatmasını yapar.
+ */
+async function finishVehicleSession({ generation, deviceAddress, deviceName, values, resume }) {
+  const alive = () => generation === connectionGeneration && isVehicleConnectionVerified;
+  if (!resume) {
+    session.greeted = true;
+    void speakConnectionGreeting(getOwnerName(), values);
+    void notifyVehicleConnected(deviceName ?? deviceAddress);
+    if (!maintenanceChecked) {
+      maintenanceChecked = true;
+      void checkMaintenanceDue().catch((error) => logWarn('app-init', 'Bakım kontrolü yapılamadı', error));
+    }
+  }
+  try {
+    const protocol = await readProtocolNumber();
+    if (alive()) storeProtocol(deviceAddress, protocol);
+    const known = getVehicleInfo();
+    if (resume && known.vin) return;
+    const vin = alive() ? await readVin() : null;
+    const fuelType = alive() ? await readFuelType() : null;
+    if (alive()) {
+      setVehicleInfo({ vin, fuelType });
+      logInfo('app-init', 'Araç bilgileri alındı', { vin, fuelType });
+    }
+  } catch (error) {
+    logWarn('app-init', 'Araç bilgisi okunamadı (önemsiz)', error);
+  }
+}
+
 /** Araç doğrulandıktan sonra sesli uyarı/komut/dinleme akışını başlatır. */
-function completeVerifiedConnection() {
+function completeVerifiedConnection(deviceAddress) {
   isVehicleConnectionVerified = true;
+  clearTimeout(disconnectAnnounceTimer);
+  session.deviceAddress = deviceAddress ?? session.deviceAddress;
+  session.lastVerifiedAt = Date.now();
   setEcuStatus('connected');
   initVoiceAlerts();
   initVoiceCommands();
@@ -184,16 +257,21 @@ function completeVerifiedConnection() {
 function bindEcuRecovery() {
   onEcuStatusChange((ecu) => {
     if (ecu.status !== 'connected' || isVehicleConnectionVerified || getBluetoothState().status !== 'connected') return;
+    const generation = connectionGeneration;
+    const { deviceAddress, deviceName } = getBluetoothState();
     void (async () => {
       try {
         const supportedPids = await discoverSupportedPids();
-        const vin = await readVin();
-        const fuelType = await readFuelType();
-        setVehicleInfo({ supportedPids, vin, fuelType });
+        if (supportedPids.length) setVehicleInfo({ supportedPids });
       } catch (error) {
-        logWarn('app-init', 'ECU toparlandıktan sonra araç bilgisi okunamadı', error);
+        logWarn('app-init', 'ECU toparlandıktan sonra PID listesi okunamadı', error);
       }
-      if (!isVehicleConnectionVerified && getBluetoothState().status === 'connected') completeVerifiedConnection();
+      if (generation !== connectionGeneration || isVehicleConnectionVerified || getBluetoothState().status !== 'connected') return;
+      const values = await readGreetingValues();
+      if (!values || generation !== connectionGeneration || isVehicleConnectionVerified) return;
+      const resume = session.greeted && session.deviceAddress === deviceAddress && Date.now() - session.lastVerifiedAt < SESSION_GAP_MS;
+      completeVerifiedConnection(deviceAddress);
+      void finishVehicleSession({ generation, deviceAddress, deviceName, values, resume });
     })();
   });
 }

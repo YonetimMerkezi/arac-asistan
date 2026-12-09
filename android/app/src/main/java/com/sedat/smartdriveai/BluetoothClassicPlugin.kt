@@ -360,21 +360,37 @@ class BluetoothClassicPlugin : Plugin() {
     }
 
     /**
-     * Soketten surekli okuyan arka plan dongusu. Her veri parcasi "read" event'i olarak
-     * JS'e gider; ELM327 "\r>" ayristirmasi JS'te (obd/elm327.js) yapilir.
+     * Soketten surekli okuyan arka plan dongusu. Gelen baytlar ELM327 istemi (">") gorulene kadar
+     * biriktirilir ve TAMAMLANMIS yanit(lar) tek "read" event'i olarak JS'e gider: adaptor bir yaniti
+     * 3-6 parca halinde yolluyordu, her parca ayri bir JS koprusu cagrisiydi ve surus sirasinda veri
+     * akisini kesik kesik yapiyordu. ">" hic gelmezse (bozuk akis) 4 KB'ta bir yine iletilir.
+     * Yanit ayristirmasi JS'te (obd/elm327.js) yapilir.
      * Dongu kendi baglanti numarasini bilir: baglanti yenilenirse sessizce sonlanir.
      */
     private fun startReadLoop(id: Long, sock: BluetoothSocket, stream: InputStream) {
         readLoopActive = true
         val thread = Thread {
             val buffer = ByteArray(1024)
+            val pending = StringBuilder()
             while (readLoopActive && id == connectionId) {
                 try {
                     val bytesRead = stream.read(buffer)
                     if (bytesRead == -1) throw IOException("Akis kapandi (bytesRead == -1)")
                     if (id != connectionId) break
+                    pending.append(String(buffer, 0, bytesRead))
+                    val promptAt = pending.lastIndexOf(">")
+                    val chunk: String
+                    if (promptAt >= 0) {
+                        chunk = pending.substring(0, promptAt + 1)
+                        pending.delete(0, promptAt + 1)
+                    } else if (pending.length >= 4096) {
+                        chunk = pending.toString()
+                        pending.setLength(0)
+                    } else {
+                        continue
+                    }
                     val payload = JSObject()
-                    payload.put("data", String(buffer, 0, bytesRead))
+                    payload.put("data", chunk)
                     activity?.runOnUiThread {
                         try {
                             notifyListeners("read", payload)

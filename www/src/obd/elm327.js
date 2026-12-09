@@ -21,14 +21,19 @@ import { logError, logInfo, logWarn } from '../core/logger.js';
 
 /** @type {number} Varsayılan komut zaman aşımı (ms). Zaman aşımı komutun GÖNDERİLDİĞİ andan başlar. */
 const DEFAULT_TIMEOUT_MS = 4000;
-/** @type {number} Mod 01 PID sorguları: sağlıklı adaptör ~100 ms'de yanıtlar; sessizse hızlı anlaşılsın. */
-const PID_TIMEOUT_MS = 3000;
+/** @type {number} Mod 01 PID sorguları: sağlıklı adaptör ~100-300 ms'de yanıtlar. Eskiden 3 sn beklenip gösterge o
+ *  süre donuyordu; 1,5 sn'de vazgeçilip hat senkronlanır ve sıradaki değere geçilir. */
+const PID_TIMEOUT_MS = 1500;
 /** @type {number} ATZ, Mod 03/04/09: daha yavaş yanıtlayabilen komutlar. */
 const SLOW_TIMEOUT_MS = 8000;
 /** @type {number} İlk 0100: protokol arama ("SEARCHING...") 10-15 sn sürebilir. */
 const SEARCH_TIMEOUT_MS = 20000;
 /** @type {number} Bu kadar ARDIŞIK zaman aşımından sonra adaptör sessiz sayılıp bağlantı zorla yenilenir. */
-const TIMEOUTS_BEFORE_RECONNECT = 4;
+const TIMEOUTS_BEFORE_RECONNECT = 5;
+/** @type {number} Zaman aşımından sonra geç gelen yanıtın/istemin (">") beklendiği sessizlik süresi (ms). */
+const RESYNC_QUIET_MS = 250;
+/** @type {number} Sessizlikten sonra tek "\r" ile istem (">") istenip beklenen azami süre (ms). */
+const RESYNC_PROMPT_WAIT_MS = 700;
 /** @type {number} Bu kadar ardışık "araç yanıt vermiyor" (UNABLE TO CONNECT vb.) sonrası ECU "kesildi" sayılır. */
 const ECU_ERRORS_BEFORE_FAILED = 3;
 
@@ -64,17 +69,66 @@ let consecutiveTimeouts = 0;
 /** @type {number} Ardışık ECU hata yanıtı sayacı. */
 let consecutiveEcuErrors = 0;
 
+/**
+ * Zaman aşımı sonrası hat senkronu. Yanıtı gecikmiş bir komutun ardından hemen yeni komut göndermek, adaptörün
+ * yarım işini "STOPPED" ile kesip yeni komutun karakterlerini bozuyordu; yanıtlar bir komut kayıyor, gösterge
+ * değerleri kesik kesik geliyordu. Senkron sırasında gelen her şey atılır; adaptör istem (">") verince ya da
+ * sessiz kalıp tek "\r"a da yanıt vermeyince kuyruk kaldığı yerden devam eder.
+ * @type {{active: boolean, quietTimer: ReturnType<typeof setTimeout>|null, promptTimer: ReturnType<typeof setTimeout>|null}}
+ */
+const resync = { active: false, quietTimer: null, promptTimer: null };
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function clearResyncTimers() {
+  if (resync.quietTimer) clearTimeout(resync.quietTimer);
+  if (resync.promptTimer) clearTimeout(resync.promptTimer);
+  resync.quietTimer = null;
+  resync.promptTimer = null;
+}
+
+/** Senkronu bitirir: arabelleği temizler ve kuyruğu yeniden çalıştırır. */
+function finishResync() {
+  if (!resync.active) return;
+  clearResyncTimers();
+  resync.active = false;
+  inboundBuffer = '';
+  processing = false;
+  processQueue();
+}
+
+/** Sessizlik süresi dolunca: istem hâlâ gelmediyse tek "\r" gönderip istemi bekler (gelmezse yine devam). */
+function armResyncQuietTimer() {
+  if (resync.quietTimer) clearTimeout(resync.quietTimer);
+  resync.quietTimer = setTimeout(() => {
+    resync.quietTimer = null;
+    if (!resync.active || resync.promptTimer) return;
+    sendRaw('\r').catch(() => {});
+    resync.promptTimer = setTimeout(finishResync, RESYNC_PROMPT_WAIT_MS);
+  }, RESYNC_QUIET_MS);
+}
+
+function startResync() {
+  clearResyncTimers();
+  resync.active = true;
+  processing = true; // senkron bitene kadar yeni komut gönderilmez
+  inboundBuffer = '';
+  armResyncQuietTimer();
+}
 
 /** Komut türüne göre uygun zaman aşımını seçer. */
 function defaultTimeoutFor(command) {
-  if (/^01[0-9A-F]{2}$/i.test(command)) return PID_TIMEOUT_MS;
+  // Mod 01 veri komutları (yanıt sayılı "010C1" ve çoklu "010C0D1" dahil; eskiden bunlar 4 sn bekliyordu).
+  // İlk keşif sorgusu (0100) çağıran tarafından uzun zaman aşımıyla gönderilir.
+  if (expectedPidsOf(command)) return PID_TIMEOUT_MS;
   if (/^ATZ$/i.test(command) || /^0[349]/.test(command)) return SLOW_TIMEOUT_MS;
   return DEFAULT_TIMEOUT_MS;
 }
 
 /** Bekleyen TÜM komutları reddeder ve durumu sıfırlar (bağlantı kesilince / tıkanınca). */
 function rejectAllPending(reason) {
+  clearResyncTimers();
+  resync.active = false;
   inboundBuffer = '';
   processing = false;
   while (queue.length > 0) {
@@ -99,7 +153,7 @@ onStateChange((btState) => {
 // Emniyet bekçisi: normalde gerekmez (zaman aşımı gönderimle başlar) ama bilinmeyen bir
 // sebeple kuyruk tıkanırsa kendiliğinden toparlanır.
 setInterval(() => {
-  if (getState().status !== 'connected' || queue.length === 0) return;
+  if (getState().status !== 'connected' || queue.length === 0 || resync.active) return;
   const head = queue[0];
   if (head.sentAt === null) {
     if (!processing) processQueue(); // gönderilmeyi bekleyen ama kimsenin tetiklemediği komut
@@ -188,42 +242,59 @@ function processQueue() {
 function onCommandTimeout(entry) {
   if (queue[0] !== entry) return; // yanıt zaten geldi / kuyruk sıfırlandı
   queue.shift();
-  processing = false;
-  inboundBuffer = ''; // yarım kalmış bayat veriyi at
   consecutiveTimeouts += 1;
   logWarn('elm327', `Zaman aşımı (${Date.now() - entry.sentAt}ms, yanıt gelmedi): ${entry.command} [ardışık: ${consecutiveTimeouts}]`);
   entry.reject(new Error(`Zaman aşımı: ${entry.command}`));
 
   if (consecutiveTimeouts >= TIMEOUTS_BEFORE_RECONNECT) {
     consecutiveTimeouts = 0;
+    processing = false;
+    inboundBuffer = '';
     void forceReconnect(`${TIMEOUTS_BEFORE_RECONNECT} ardışık komut yanıtsız (adaptör sessiz)`);
+    processQueue();
+    return;
   }
-  processQueue();
+  // Geç gelecek yanıt sıradaki komuta atanmasın: önce hat senkronlanır, kuyruk sonra devam eder.
+  startResync();
+}
+
+/**
+ * Mod 01 komutunun beklediği PID'ler. Komut sonunda yanıt sayısı olabilir ("010C1"), tek istekte iki PID
+ * olabilir ("010C0D", "010C0D1"): tek haneli son ek atılır, kalan iki haneli gruplar PID'dir.
+ * @param {string} command
+ * @returns {string[]|null} Mod 01 değilse null.
+ */
+export function expectedPidsOf(command) {
+  const m = /^01((?:[0-9A-F]{2})+)[0-9A-F]?$/i.exec(command);
+  if (!m) return null;
+  return m[1].toUpperCase().match(/.{2}/g);
 }
 
 /**
  * Mod 01 PID komutuna, BAŞKA bir PID'in (geç kalmış) yanıtı mı geldi? Zaman aşımına uğramış bir
  * komutun yanıtı sonradan gelirse sıradaki komuta yanlışlıkla atanmasın diye elenir.
+ * DÜZELTME: Hızlı mod komutları sonda yanıt sayısı taşıdığı için ("010C1") eski kalıp onları hiç tanımıyor,
+ * bayat yanıtlar yanlış komuta atanıp değerler kayıyordu.
  */
-function isStaleDataResponse(command, cleaned) {
-  const m = /^01([0-9A-F]{2})$/i.exec(command);
-  if (!m) return false;
-  const pid = m[1].toUpperCase();
+export function isStaleDataResponse(command, cleaned) {
+  const pids = expectedPidsOf(command);
+  if (!pids) return false;
   const tokens = cleaned.toUpperCase().split(/\s+/).filter((t) => /^[0-9A-F]{2}$/.test(t));
-  const hasExpected = tokens.some((t, i) => t === '41' && tokens[i + 1] === pid);
+  const hasExpected = tokens.some((t, i) => t === '41' && pids.includes(tokens[i + 1]));
   if (hasExpected) return false;
   return tokens.some((t, i) => t === '41' && tokens[i + 1] !== undefined);
 }
 
 /**
- * ELM327 yanıt metnini sınıflandırır.
+ * ELM327 yanıt metnini sınıflandırır. "STOPPED" (adaptör yeni karakterle kesildi) ve "BUFFER FULL" araç arızası
+ * değil, geçici hat durumudur: ECU "yanıt vermiyor" sayılıp gösterge durumunu bozmaz.
  * @param {string} text
  * @returns {'ok'|'no-data'|'ecu-error'|'unknown-command'}
  */
 export function classifyResponse(text) {
   const u = String(text).toUpperCase();
-  if (/UNABLE TO CONNECT|BUS INIT|CAN ERROR|BUS ERROR|BUS BUSY|FB ERROR|DATA ERROR|LV RESET|BUFFER FULL|STOPPED/.test(u)) return 'ecu-error';
-  if (/NO DATA/.test(u)) return 'no-data';
+  if (/UNABLE TO CONNECT|BUS INIT|CAN ERROR|BUS ERROR|BUS BUSY|FB ERROR|DATA ERROR|LV RESET/.test(u)) return 'ecu-error';
+  if (/NO DATA|STOPPED|BUFFER FULL/.test(u)) return 'no-data';
   if (/(^|\n)\?(\n|$)/.test(u)) return 'unknown-command';
   return 'ok';
 }
@@ -250,6 +321,12 @@ function noteEcuError() {
  * @param {string} chunk
  */
 function handleIncomingChunk(chunk) {
+  if (resync.active) {
+    // Senkron: gelen her şey (geç yanıt, "STOPPED") atılır; istem görülünce adaptör boşta demektir.
+    if (chunk.includes(PROMPT_CHAR)) finishResync();
+    else if (!resync.promptTimer) armResyncQuietTimer(); // veri akıyor: sessizlik süresini yeniden başlat
+    return;
+  }
   inboundBuffer += chunk;
 
   while (inboundBuffer.includes(PROMPT_CHAR)) {
@@ -288,9 +365,11 @@ function handleIncomingChunk(chunk) {
 /**
  * ELM327 başlatma dizisini çalıştırır: sıfırlama (yanıtı doğrulanır, 3 deneme), eko/satır/boşluk/
  * başlık ayarları, uyarlamalı zamanlama ve otomatik protokol seçimi.
+ * @param {{protocol?: string|null}} [options] - Önceki bağlantıda bulunan protokol numarası (ör. "6"). Verilirse
+ *   protokol araması ("SEARCHING...", 5-15 sn) atlanır; yeniden bağlanınca veri çok daha çabuk gelir.
  * @returns {Promise<{adapterAlive: boolean}>}
  */
-export async function runInitSequence() {
+export async function runInitSequence({ protocol = null } = {}) {
   let adapterAlive = false;
   for (let attempt = 1; attempt <= 3 && !adapterAlive; attempt += 1) {
     try {
@@ -305,8 +384,10 @@ export async function runInitSequence() {
   if (!adapterAlive) logWarn('elm327', 'Adaptör ATZ ile doğrulanamadı; yine de devam ediliyor');
 
   // E0 eko kapalı, L0 satır sonu yok, S1 boşluklu hex (ayrıştırma buna dayanır), H0 başlık yok,
-  // AT1 uyarlamalı zamanlama, SP0 otomatik protokol.
-  for (const command of ['ATE0', 'ATL0', 'ATS1', 'ATH0', 'ATAT2', 'ATSP0']) {
+  // AT2 uyarlamalı zamanlama, SP otomatik protokol. Bilinen protokol varsa "ATSPA<n>": önce o denenir,
+  // tutmazsa (başka araç) adaptör kendisi aramaya döner.
+  const sp = /^[1-9A-C]$/i.test(String(protocol ?? '')) ? `ATSPA${String(protocol).toUpperCase()}` : 'ATSP0';
+  for (const command of ['ATE0', 'ATL0', 'ATS1', 'ATH0', 'ATAT2', sp]) {
     try {
       await sendCommand(command);
     } catch (error) {
@@ -366,9 +447,66 @@ export async function discoverSupportedPids() {
  */
 /** @type {boolean} PID komutlarına yanıt sayısı eklensin mi (hızlı mod). */
 let useResponseCount = true;
+/** Yanıt sayılı komuta art arda "?" sayısı: tek bir bozuk yanıt hızlı modu kalıcı kapatmasın. */
+let responseCountRejects = 0;
 
 let pairBatchOk = true;
 let pairMisses = 0;
+
+/**
+ * Yanıt sayılı (hızlı) komutu gönderir; adaptör "?" ile reddederse sayısız biçimde tekrarlar. Art arda iki
+ * retten sonra hızlı mod kapatılır (eski/klon adaptör).
+ * @param {string} base - ör. "010C" ya da "010C0D".
+ * @returns {Promise<string>}
+ */
+async function sendDataCommand(base) {
+  if (!useResponseCount) return sendCommand(base);
+  const response = await sendCommand(`${base}1`);
+  if (!/(^|\s)\?(\s|$)/.test(response ?? '')) {
+    responseCountRejects = 0;
+    return response;
+  }
+  responseCountRejects += 1;
+  if (responseCountRejects >= 2) {
+    useResponseCount = false;
+    logWarn('elm327', 'Adaptör yanıt sayılı komutu desteklemiyor; hızlı mod kapatıldı');
+  }
+  return sendCommand(base);
+}
+
+/** Araç bağlantısı yenilenince adaptöre bağlı öğrenilmiş ayarlar sıfırlanır (başka adaptör takılmış olabilir). */
+export function resetAdapterCapabilities() {
+  useResponseCount = true;
+  responseCountRejects = 0;
+  pairBatchOk = true;
+  pairMisses = 0;
+}
+
+/**
+ * Çoklu PID yanıtını çözer. CAN araçta ECU iki PID'i TEK mesajda döner: "41 0C 1A F8 0D 3C" (başlık bir kez,
+ * ardından PID + veri baytları). Birden çok ECU yanıt verirse her mesaj kendi "41"iyle başlar. Eski ayrıştırıcı
+ * her PID için ayrı "41" aradığından tek mesajlı yanıtı hiç tanımıyor, çoklu okuma 3 denemede kalıcı kapanıyordu.
+ * @param {string} response
+ * @returns {Record<string, number[]>} PID -> veri baytları (ilk görülen)
+ */
+export function parseMultiPidResponse(response) {
+  const tokens = String(response ?? '').toUpperCase().split(/\s+/).filter((t) => /^[0-9A-F]{2}$/.test(t));
+  const out = {};
+  for (let h = 0; h < tokens.length; h += 1) {
+    if (tokens[h] !== '41') continue;
+    let p = h + 1;
+    while (p < tokens.length) {
+      const pid = tokens[p];
+      const def = PID_DEFINITIONS[pid];
+      if (!def) break;
+      const bytes = tokens.slice(p + 1, p + 1 + def.expectedBytes);
+      if (bytes.length < def.expectedBytes) break;
+      if (!(pid in out)) out[pid] = bytes.map((x) => parseInt(x, 16));
+      p += 1 + def.expectedBytes;
+    }
+  }
+  return out;
+}
 
 /**
  * İki PID'i TEK istekte okur ("01 0C 0D"): devir+hız yanıtı 7 byte, tek CAN karesine sığar. Adaptör/araç
@@ -381,14 +519,13 @@ export async function queryPidPair(pidA, pidB) {
   const defA = PID_DEFINITIONS[pidA];
   const defB = PID_DEFINITIONS[pidB];
   if (!pairBatchOk || !defA || !defB) return null;
-  const response = await sendCommand(`01${pidA}${pidB}`);
+  // İki PID'in yanıtı tek CAN karesine sığar: yanıt sayısı ("1") ile adaptör ilk karede döner, kendi zaman aşımını beklemez.
+  const response = await sendDataCommand(`01${pidA}${pidB}`);
   if (classifyResponse(response) === 'ecu-error') { noteEcuError(); return null; }
-  const tokens = String(response ?? '').toUpperCase().split(/\s+/).filter((t) => /^[0-9A-F]{2}$/.test(t));
-  const ia = tokens.findIndex((t, i) => t === '41' && tokens[i + 1] === pidA);
-  const ib = tokens.findIndex((t, i) => i >= (ia === -1 ? 0 : ia + 2 + defA.expectedBytes) && t === '41' && tokens[i + 1] === pidB);
-  const bytesA = ia === -1 ? null : tokens.slice(ia + 2, ia + 2 + defA.expectedBytes).map((h) => parseInt(h, 16));
-  const bytesB = ib === -1 ? null : tokens.slice(ib + 2, ib + 2 + defB.expectedBytes).map((h) => parseInt(h, 16));
-  if (!bytesA || !bytesB || bytesA.length < defA.expectedBytes || bytesB.length < defB.expectedBytes) {
+  const parsed = parseMultiPidResponse(response);
+  const bytesA = parsed[pidA] ?? null;
+  const bytesB = parsed[pidB] ?? null;
+  if (!bytesA || !bytesB) {
     pairMisses += 1;
     if (pairMisses >= 3) {
       pairBatchOk = false;
@@ -412,12 +549,8 @@ export async function queryPid(pidHex) {
   }
 
   // Komutun sonuna beklenen yanıt sayısı ("1") eklenir: ELM327, zaman aşımını beklemeden ilk yanıtta döner
-  // (okuma süresi kabaca yarıya iner). "?" dönen eski/klon adaptörlerde bir kez kapatılır.
-  let response = await sendCommand(useResponseCount ? `01${pidHex}1` : `01${pidHex}`);
-  if (useResponseCount && /\?/.test(response ?? '')) {
-    useResponseCount = false;
-    response = await sendCommand(`01${pidHex}`);
-  }
+  // (okuma süresi kabaca yarıya iner). "?" dönen eski/klon adaptörlerde kapatılır.
+  const response = await sendDataCommand(`01${pidHex}`);
 
   if (classifyResponse(response) === 'ecu-error') {
     noteEcuError();
@@ -435,6 +568,22 @@ export async function queryPid(pidHex) {
     unit: definition.unit,
     value: definition.decode(bytes),
   };
+}
+
+/**
+ * Adaptörün araçla konuştuğu protokol numarasını okur (ATDPN, ör. "A6" -> "6"). Sonraki bağlantıda
+ * runInitSequence({protocol}) ile protokol araması atlanır.
+ * @returns {Promise<string|null>}
+ */
+export async function readProtocolNumber() {
+  try {
+    const reply = String(await sendCommand('ATDPN')).toUpperCase().replace(/[^0-9A-C]/g, '');
+    const num = reply.replace(/^A/, '').slice(-1);
+    return /^[1-9A-C]$/.test(num) ? num : null;
+  } catch (error) {
+    logWarn('elm327', 'Protokol numarası okunamadı', error);
+    return null;
+  }
 }
 
 /**
