@@ -45,6 +45,87 @@ let previousRawReading = null;
 /** @type {(() => void)|null} */
 let unsubscribeBluetooth = null;
 
+/* ---- Kararlılık: bekçi (watchdog) + hatalı konum süzgeci ---- */
+
+/** Bu süre (ms) hiç konum gelmezse izleme yeniden kurulur (konum servisi kapanıp açıldı, sağlayıcı takıldı...). */
+const NO_FIX_RESTART_MS = 8000;
+/** Art arda yeniden kurulumlarda bekleme bu sınıra kadar uzar (kapalı alanda sürekli yeniden kurulmasın). */
+const NO_FIX_RESTART_MAX_MS = 30000;
+/** Doğruluğu bundan iyi (m) konum "iyi" sayılır. */
+const GOOD_ACCURACY_M = 35;
+/** Yakın zamanda iyi konum varken doğruluğu bundan kötü (m) ağ/baz istasyonu konumu atılır (araç zıplamasın). */
+const MAX_ACCURACY_WITH_GOOD_FIX_M = 80;
+/** İki konum arası bu hızdan (km/s) fazlasını gerektiren sıçrama hatalı sayılır. */
+const TELEPORT_KMH = 260;
+
+/** Son ham konum geri çağrısı (kabul edilmese de): bekçi bununla "konum akıyor mu" anlar. */
+let lastCallbackAt = 0;
+/** Son iyi doğruluklu konumun zamanı. */
+let lastGoodFixAt = 0;
+/** Son kabul edilen konumun cihaz zaman damgası (eski/tekrar konumları elemek için). */
+let lastAcceptedRawTimestamp = 0;
+/** Art arda atılan konum sayısı: süzgeç yanılıyorsa (gerçekten yer değişti) kilitlenmesin. */
+let rejectedInRow = 0;
+let watchStartedAt = 0;
+let restartCount = 0;
+let restartBusy = false;
+/** @type {ReturnType<typeof setInterval>|null} */
+let watchdogTimer = null;
+
+const WATCH_OPTIONS = {
+  enableHighAccuracy: true,
+  // Android'de `timeout` konum İSTEK ARALIĞIDIR (bkz. scripts/patch-geolocation.js: eklenti aralığı
+  // sabit 10 sn'ye kilitliyordu, bu değere bağlandı); `minimumUpdateInterval` en sık teslim aralığıdır.
+  timeout: 1000,
+  minimumUpdateInterval: 500,
+};
+
+/** watchPosition'ı başlatır (izin daha önce alınmış olmalı). */
+async function startWatch() {
+  watchId = await Geolocation.watchPosition(WATCH_OPTIONS, (position, error) => {
+    if (error) {
+      logWarn('gps-tracker', 'GPS okuma hatası', error);
+      return;
+    }
+    if (position) handlePosition(position);
+  });
+  watchStartedAt = Date.now();
+}
+
+/** İzlemeyi kapatıp yeniden kurar (aynı anda tek kurulum). */
+async function restartWatch(reason) {
+  if (restartBusy) return;
+  restartBusy = true;
+  restartCount += 1;
+  logWarn('gps-tracker', `GPS izleme yeniden kuruluyor: ${reason} (#${restartCount})`);
+  try {
+    if (watchId !== null) await Geolocation.clearWatch({ id: watchId }).catch(() => {});
+    watchId = null;
+    await startWatch();
+  } catch (error) {
+    logWarn('gps-tracker', 'GPS izleme yeniden kurulamadı; bekçi tekrar deneyecek', error);
+    watchStartedAt = Date.now();
+  } finally {
+    restartBusy = false;
+  }
+}
+
+/** Bekçi: ekran açıkken konum akışı durursa izlemeyi yeniden kurar. */
+function startWatchdog() {
+  if (watchdogTimer) return;
+  watchdogTimer = setInterval(() => {
+    if (watchId === null && !restartBusy && watchStartedAt === 0) return; // hiç başlatılmadı (izin yok)
+    if (document.visibilityState !== 'visible') return;
+    const limit = Math.min(NO_FIX_RESTART_MAX_MS, NO_FIX_RESTART_MS * 2 ** Math.min(restartCount, 2));
+    const silentFor = Date.now() - Math.max(lastCallbackAt, watchStartedAt);
+    if (silentFor > limit) void restartWatch(`${Math.round(silentFor / 1000)} sn konum gelmedi`);
+  }, 3000);
+  // Uygulama öne gelince eklenti izlemeyi kendisi yeniden açar: bekçi hemen "sessiz" saymasın.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') watchStartedAt = Date.now();
+  });
+}
+
 /**
  * GPS izleyicisini başlatır: Bluetooth bağlantı durumuna abone olur, araç
  * bağlandığında (motor çalıştığında) otomatik izlemeye başlar. trip-recorder.js,
@@ -78,7 +159,7 @@ export function initGpsTracker() {
  * @returns {Promise<boolean>} İzin verilip verilmediği / izleme başlayıp başlamadığı.
  */
 export async function ensureGpsTracking() {
-  if (watchId !== null) return true; // zaten izleniyor
+  if (watchId !== null || restartBusy) return true; // zaten izleniyor
 
   try {
     const permission = await Geolocation.requestPermissions();
@@ -98,19 +179,9 @@ export async function ensureGpsTracking() {
         .catch(() => { /* kilit gelince watchPosition devralır */ });
     }
 
-    watchId = await Geolocation.watchPosition(
-      // Capacitor Android'de `timeout` watch için GÜNCELLEME ARALIĞI, `minimumUpdateInterval` ise en sık
-      // aralıktır; varsayılanları (10 sn / 5 sn) konumu 5-10 sn'de bir verir: 125 km/s'te araç 170+ m
-      // geride görünüyordu. Navigasyon için saniyede bir (gerekirse daha sık) konum istenir.
-      { enableHighAccuracy: true, timeout: 1000, minimumUpdateInterval: 500 },
-      (position, error) => {
-        if (error) {
-          logWarn('gps-tracker', 'GPS okuma hatası', error);
-          return;
-        }
-        if (position) handlePosition(position);
-      },
-    );
+    if (watchId !== null || restartBusy) return true; // izin beklenirken başka bir çağrı başlatmış olabilir
+    await startWatch();
+    startWatchdog();
 
     logInfo('gps-tracker', 'GPS izleme başladı');
     return true;
@@ -182,12 +253,51 @@ function recordGpsStats(now, latencyMs, accuracy) {
 /**
  * @param {import('@capacitor/geolocation').Position} position
  */
+/**
+ * Konumun kabul edilip edilmeyeceğine karar verir. Atılanlar: aynı/eski zaman damgalı tekrar konumlar, iyi
+ * GPS konumu varken gelen kaba ağ konumları ve fiziksel olarak imkânsız sıçramalar. Süzgeç art arda 3 kez
+ * reddederse (gerçekten yer değişmiş olabilir: tünel çıkışı vb.) bir sonrakini kabul eder.
+ * @returns {string|null} Atılma nedeni; kabul edilirse null.
+ */
+function rejectReason(latitude, longitude, accuracy, rawTimestamp, fixTime, now) {
+  if (Number.isFinite(rawTimestamp) && lastAcceptedRawTimestamp && rawTimestamp <= lastAcceptedRawTimestamp) return 'tekrar/eski konum';
+  if (rejectedInRow >= 3) return null;
+  const acc = Number(accuracy) || 999;
+  const haveRecentGood = now - lastGoodFixAt < 15000;
+  if (haveRecentGood && acc > MAX_ACCURACY_WITH_GOOD_FIX_M) return `kaba konum (±${Math.round(acc)} m)`;
+  if (lastPosition && haveRecentGood) {
+    // Süre, cihazın ölçüm zaman damgalarından (önbellekteki eski konumdan sonra gelen ilk taze konum sıçrama sayılmasın).
+    const prevT = lastAcceptedRawTimestamp || lastPosition.fixTime || lastPosition.timestamp;
+    const curT = Number.isFinite(rawTimestamp) ? rawTimestamp : fixTime;
+    const dt = Math.max(0.5, (curT - prevT) / 1000);
+    const meters = haversineDistanceKm(lastPosition.latitude, lastPosition.longitude, latitude, longitude) * 1000;
+    const slack = acc + (Number(lastPosition.accuracy) || 0) + 30;
+    if (meters > slack && (meters / dt) * 3.6 > TELEPORT_KMH) return `sıçrama (${Math.round(meters)} m / ${dt.toFixed(1)} sn)`;
+  }
+  return null;
+}
+
 function handlePosition(position) {
   const { latitude, longitude, speed, heading, accuracy, altitude } = position.coords;
   const now = Date.now();
+  lastCallbackAt = now;
+  restartCount = 0;
   // Konumun GERÇEKTE ölçüldüğü an (GPS zaman damgası). Teslim gecikmesi araç tahmininde telafi edilir.
   const rawFixTime = Number(position.timestamp);
   const fixTime = Number.isFinite(rawFixTime) && rawFixTime <= now + 500 && now - rawFixTime <= 6000 ? rawFixTime : now;
+
+  const reason = rejectReason(latitude, longitude, accuracy, rawFixTime, fixTime, now);
+  if (reason) {
+    if (reason !== 'tekrar/eski konum') {
+      rejectedInRow += 1;
+      if (rejectedInRow === 1 || rejectedInRow % 10 === 0) logInfo('gps-tracker', `Konum atıldı: ${reason}`);
+    }
+    return;
+  }
+  rejectedInRow = 0;
+  // İleri tarihli (saat kayması) bir zaman damgası sonraki tüm konumları "eski" saydırmasın.
+  if (Number.isFinite(rawFixTime)) lastAcceptedRawTimestamp = Math.min(rawFixTime, now + 1000);
+  if ((Number(accuracy) || 999) <= GOOD_ACCURACY_M) lastGoodFixAt = now;
   recordGpsStats(now, now - fixTime, accuracy);
 
   // DÜZELTME: Bazı cihazlarda/GPS çiplerinde native `coords.speed` alanı
@@ -199,7 +309,7 @@ function handlePosition(position) {
   let speedKmh = speed && speed > 0 ? speed * 3.6 : 0;
 
   if (speedKmh === 0 && previousRawReading) {
-    const elapsedSeconds = (now - previousRawReading.timestamp) / 1000;
+    const elapsedSeconds = (fixTime - previousRawReading.timestamp) / 1000;
     // Çok kısa aralıklarda (GPS gürültüsü) ya da çok uzun aralıklarda
     // (durup kalkma, uygulama arka plandaydı vb.) hesaplama güvenilmez -
     // makul bir pencerede (1-15 sn) hesaplanır.
@@ -226,7 +336,7 @@ function handlePosition(position) {
     try { localStorage.setItem(LAST_FIX_KEY, JSON.stringify({ lat: latitude, lon: longitude, at: now })); } catch { /* önemsiz */ }
   }
 
-  previousRawReading = { lat: latitude, lon: longitude, timestamp: now };
+  previousRawReading = { lat: latitude, lon: longitude, timestamp: fixTime };
 
   lastPosition = {
     latitude,

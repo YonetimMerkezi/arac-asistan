@@ -7,7 +7,8 @@
     "build": "node build.js",
     "watch": "node build.js --watch",
     "sync": "npm run build && npx cap sync android",
-    "open:android": "npx cap open android"
+    "open:android": "npx cap open android",
+    "postinstall": "node scripts/patch-geolocation.js"
   },
   "dependencies": {
     "@capacitor-community/keep-awake": "^6.0.0",
