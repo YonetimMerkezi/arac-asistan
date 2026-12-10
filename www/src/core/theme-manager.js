@@ -70,8 +70,9 @@ function applyToDocument(settings) {
 
   const pkg = getThemePackage(settings.packageId);
   root.setAttribute('data-style', pkg.styleId);
-  if (pkg.baseTheme) {
-    // Paket kendi temasını zorlar (Açık Gündüz = açık, Yarış Karbon = koyu).
+  if (pkg.baseTheme && settings.mode === 'system') {
+    // Paket yalnızca kullanıcı 'sistem' modundayken kendi temasını varsayılan yapar (Açık Gündüz = açık, Yarış Karbon = koyu).
+    // Kullanıcı Koyu/Açık/Otomatik seçtiyse seçim paketin önüne geçer; aksi halde seçim hiçbir şey değiştirmiyordu.
     root.setAttribute('data-theme', pkg.baseTheme);
     root.setAttribute('data-force-theme', pkg.baseTheme);
   } else {

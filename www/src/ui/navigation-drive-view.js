@@ -669,7 +669,7 @@ async function setBaseMap(base) {
   S.gmapErrors = 0;
   S.gmapOkAt = 0;
   S.gmapRenewed = false;
-  S.map.setStyle(style);
+  S.map.setStyle(style, { diff: false }); // diff:false: aksi halde nesne-stil geçişlerinde style.load tetiklenmez, uydu/rota katmanları silinip geri gelmezdi
   el('ndv-base-btn')?.classList.toggle('active', base !== 'osm');
 }
 
@@ -691,7 +691,7 @@ function onGoogleTileError(status) {
   if ((status === 401 || status === 403) && !S.gmapRenewed) {
     S.gmapRenewed = true;
     void ensureGoogleTileSession({ force: true }).then((session) => {
-      if (session && S.baseMap === 'google') { S.gmapErrors = 0; S.map?.setStyle(googleRasterStyle(session)); } else scheduleGoogleFallback('oturum yenilenemedi');
+      if (session && S.baseMap === 'google') { S.gmapErrors = 0; S.map?.setStyle(googleRasterStyle(session), { diff: false }); } else scheduleGoogleFallback('oturum yenilenemedi');
     });
     return;
   }
@@ -717,7 +717,7 @@ function failOverToRaster(reason) {
       S.ttRasterTried = true;
       logWarn('navigation', `TomTom vektör haritası açılamadı (${reason}); TomTom karo haritası deneniyor`);
       S.failoverAt = Date.now();
-      try { S.map.setStyle(tomtomRasterStyle()); } catch (error) { logWarn('navigation', 'TomTom karo stili ayarlanamadı', error); }
+      try { S.map.setStyle(tomtomRasterStyle(), { diff: false }); } catch (error) { logWarn('navigation', 'TomTom karo stili ayarlanamadı', error); }
       S.map.once('idle', () => { if (!S.ready && S.baseMap === 'tomtom') { S.ready = true; addRouteLayers(); restoreOverlays(); el('ndv-loading')?.classList.add('hidden'); } });
       setTimeout(() => { if (!S.ready && !S.styleFailedOver) failOverToRaster('karo zaman aşımı'); }, STYLE_TIMEOUT_MS);
       return;
@@ -725,7 +725,7 @@ function failOverToRaster(reason) {
     logWarn('navigation', `TomTom haritası açılamadı (${reason}); OpenStreetMap'e geçiliyor`);
     S.baseMap = 'osm';
     S.failoverAt = Date.now();
-    try { S.map.setStyle(STYLE_URL); } catch (error) { logWarn('navigation', 'OSM stili ayarlanamadı', error); }
+    try { S.map.setStyle(STYLE_URL, { diff: false }); } catch (error) { logWarn('navigation', 'OSM stili ayarlanamadı', error); }
     setTimeout(() => { if (!S.ready && !S.styleFailedOver) failOverToRaster('stil zaman aşımı'); }, STYLE_TIMEOUT_MS);
     return;
   }
@@ -734,7 +734,7 @@ function failOverToRaster(reason) {
   S.baseMap = 'osm';
   logWarn('navigation', `Harita açılamadı (${reason}); OSM karolarına geçiliyor`);
   setText('ndv-loading-text', 'Yedek harita yükleniyor…');
-  try { S.map.setStyle(RASTER_STYLE); } catch (error) { logWarn('navigation', 'Yedek stil ayarlanamadı', error); }
+  try { S.map.setStyle(RASTER_STYLE, { diff: false }); } catch (error) { logWarn('navigation', 'Yedek stil ayarlanamadı', error); }
   S.map.once('idle', () => { S.ready = true; addRouteLayers(); el('ndv-loading')?.classList.add('hidden'); });
   setTimeout(() => el('ndv-loading')?.classList.add('hidden'), 6000);
 }

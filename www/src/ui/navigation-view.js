@@ -68,6 +68,7 @@ export function initNavigationView() {
       <div data-map style="height:62vh; min-height:420px; border-radius:var(--sda-radius-md); overflow:hidden;"></div>
       <div style="position:absolute; top:8px; right:8px; z-index:1200; display:flex; flex-direction:column; gap:6px;">
         <button type="button" data-fullscreen-toggle class="sda-nav-btn" title="Tam ekran" style="background:var(--sda-bg-elevated); padding:8px; box-shadow:var(--sda-shadow-elevated);">${iconMarkup('fullscreen', { size: 20 })}</button>
+        <button type="button" data-locate-toggle class="sda-nav-btn" title="Anlık konumum" aria-label="Anlık konumum" style="background:var(--sda-bg-elevated); padding:8px; box-shadow:var(--sda-shadow-elevated);">${iconMarkup('location', { size: 20 })}</button>
         <button type="button" data-satellite-toggle class="sda-nav-btn" title="Uydu görünümü" style="background:var(--sda-bg-elevated); padding:8px; box-shadow:var(--sda-shadow-elevated);">${iconMarkup('satellite', { size: 20 })}</button>
         <button type="button" data-tap-route-toggle title="Haritaya dokunarak nokta nokta rota oluştur" class="sda-nav-btn" style="background:var(--sda-bg-elevated); padding:8px; box-shadow:var(--sda-shadow-elevated);">${iconMarkup('add-location', { size: 20 })}</button>
         <button type="button" data-offline-region-toggle title="Bu bölgeyi çevrimdışı kullanım için indir" class="sda-nav-btn" style="background:var(--sda-bg-elevated); padding:8px; box-shadow:var(--sda-shadow-elevated);">${iconMarkup('download', { size: 20 })}</button>
@@ -143,6 +144,13 @@ export function initNavigationView() {
   const last = getLastPosition();
   if (last) updateVehicleMarker(last);
   void ensureGpsTracking();
+
+  container.querySelector('[data-locate-toggle]')?.addEventListener('click', () => {
+    const here = getLastPosition();
+    const statusEl = container.querySelector('[data-status]');
+    if (!here) { if (statusEl) statusEl.textContent = 'Konum henüz alınamadı.'; void ensureGpsTracking(); return; }
+    map.setView([here.latitude, here.longitude], Math.max(map.getZoom(), 16), { animate: true });
+  });
 
   bindPoiButtons(container);
   activeCategory = 'fuel';
