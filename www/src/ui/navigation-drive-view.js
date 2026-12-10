@@ -1632,9 +1632,15 @@ async function reroute() {
       updateRouteLine();
       clearSigns();
       void preloadRouteLimits(S.coords);
-      if (wasActive) setFollow(true);
-      logInfo('navigation', `Yeniden rota hazır: ${routes[0].distanceKm.toFixed(1)} km`);
-      banner('Yeni rota hazır.', 2500);
+      // Art arda yeniden rota: sessiz süre 10 sn'den 60 sn'ye uzar; ilk seferde duyurulur, tekrarlarda sessiz kalınır.
+      const now = Date.now();
+      S.rerouteStreak = now - (S.rerouteDoneAt || 0) < 90000 ? (S.rerouteStreak || 0) + 1 : 1;
+      S.rerouteDoneAt = now;
+      S.rerouteQuietUntil = now + Math.min(60000, 10000 * 2 ** (S.rerouteStreak - 1));
+      S.offHits = 0;
+      if (wasActive && !S.follow) setFollow(true);
+      logInfo('navigation', `Yeniden rota hazır: ${routes[0].distanceKm.toFixed(1)} km (art arda ${S.rerouteStreak})`);
+      if (S.rerouteStreak <= 1) banner('Yeni rota hazır.', 2500); else hideBanner();
     } else {
       logWarn('navigation', 'Yeniden rota: 3 denemede de rota alınamadı');
       banner('Rota alınamadı (internet bağlantısı?). Tekrar deneniyor…', 6000);
@@ -1757,7 +1763,8 @@ function onPositionUpdate(pos) {
     }
     if (checkArrival(pos)) { updateHeading(pos); registerFix(pos); finishNavigation(true); return; }
     renderGuidance(pos);
-    if (S.offHits >= OFF_ROUTE_HITS) void reroute();
+    // Duran araç (park/yolun dışı) ve yeni rotadan hemen sonraki sessiz dönem yeniden rota tetiklemez: aksi halde yol dışındaki araç için sürekli rota üretilip harita sıfırlanıyordu.
+    if (S.offHits >= OFF_ROUTE_HITS && (pos.speedKmh || 0) >= 5 && Date.now() >= (S.rerouteQuietUntil || 0)) void reroute();
     drawSigns();
     void checkFasterRoute();
   } else {
