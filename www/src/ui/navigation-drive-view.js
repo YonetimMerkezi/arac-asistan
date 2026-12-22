@@ -17,6 +17,7 @@
  */
 
 import maplibregl from 'maplibre-gl';
+import { holdScreenAwake } from '../core/keep-awake.js';
 import { searchAddress } from '../maps/forward-geocode.js';
 import { Browser } from '@capacitor/browser';
 import { hasGooglePlaces, googlePlaceLocation } from '../maps/google-places.js';
@@ -44,7 +45,7 @@ import { openGoogleMapsNavigation } from '../core/app-launcher.js';
 import { getFavoriteLocation, setFavoriteLocation, listFavoriteLocations, removeFavoriteLocation, onFavoritesChange } from '../maps/favorites-store.js';
 import { getFuelStationCache, onFuelStationCacheUpdate, forceRefreshFuelStationCache } from '../maps/fuel-station-cache.js';
 import { assignBrand, addStation, removeStation, restoreStation, getRemovedStationNear, getEditedStationPoints, onStationEditsChange, applyStationEdits } from '../maps/station-brand-store.js';
-import { matchStationByName, resolveLpgPrice, getFuelPrices } from '../maps/fuel-price-service.js';
+import { matchStationByName, getFuelPrices } from '../maps/fuel-price-service.js';
 import { speak, clearSpeechQueue } from '../voice/tts.js';
 import { logInfo, logWarn } from '../core/logger.js';
 
@@ -1946,8 +1947,7 @@ function cancelRoute() {
 
 async function keepAwake(on) {
   try {
-    const mod = await import('../core/keep-awake.js');
-    if (on) await mod.setKeepAwakeEnabled(true);
+    await holdScreenAwake(on);
   } catch { /* ekran açık tutma zorunlu değil */ }
 }
 
@@ -2285,6 +2285,21 @@ function showFavEditor(f) {
   };
 }
 
+/**
+ * Sesli "eve götür": rotayı kurar ve navigasyonu başlatır.
+ * @returns {Promise<boolean>} Navigasyon başladı mı
+ */
+export async function startFavoriteNavigation(id) {
+  const f = getFavoriteLocation(id);
+  if (!f || !S.map) return false;
+  if (S.navActive) cancelRoute();
+  const dest = { lat: f.lat, lon: f.lon ?? f.lng, label: f.label ?? (id === 'home' ? 'Ev' : 'İş') };
+  await routeTo(dest);
+  if (S.dest !== dest) return false;
+  startNavigation();
+  return true;
+}
+
 async function goFavorite(id) {
   try {
     const f = getFavoriteLocation(id);
@@ -2371,7 +2386,7 @@ export async function initNavigationDriveView() {
       const lph = estimateLitersPerHour(maf.value);
       const v = spd?.value ?? S.lastPos?.speedKmh ?? 0;
       const per100 = estimateLitersPer100Km(lph, v);
-      setText('ndv-stat-cons', per100 == null ? lph.toFixed(1) : per100.toFixed(1));
+      setText('ndv-stat-cons', per100 == null ? '--' : per100.toFixed(1)); // dururken L/100 tanımsız
     }
   });
 

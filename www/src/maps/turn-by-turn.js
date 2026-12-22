@@ -9,7 +9,7 @@ import { onPosition } from '../core/gps-tracker.js';
 import { haversineDistanceKm } from '../trip/geo-utils.js';
 import { getDrivingRoute } from './route-service.js';
 import { speak } from '../voice/tts.js';
-import { logInfo, logWarn } from '../core/logger.js';
+import { logWarn } from '../core/logger.js';
 
 const EARLY_ANNOUNCE_RADIUS_METERS = 220;
 const NEAR_ANNOUNCE_RADIUS_METERS = 24;
@@ -24,6 +24,7 @@ let earlyAnnounced = false;
 let unsubscribe = null;
 let lastRerouteAt = 0;
 let offRouteHits = 0;
+let rerouteAllowed = true;
 const listeners = new Set();
 
 function emit(type, detail = {}) {
@@ -46,7 +47,8 @@ export function getGuidanceState() {
   };
 }
 
-export function startGuidance(route, target = null) {
+/** @param {{reroute?: boolean}} [options] - reroute: rotadan çıkınca hedefe yeniden hesaplansın mı (ara duraklar varsa hayır). */
+export function startGuidance(route, target = null, { reroute: allowReroute = true } = {}) {
   stopGuidance(false);
   activeRoute = route;
   destination = target ? { lat: Number(target.lat), lon: Number(target.lon), label: target.label ?? 'Hedef' } : null;
@@ -54,6 +56,7 @@ export function startGuidance(route, target = null) {
   earlyAnnounced = false;
   offRouteHits = 0;
   lastRerouteAt = 0;
+  rerouteAllowed = allowReroute;
 
   if (!activeRoute?.steps?.length) return;
   unsubscribe = onPosition(handlePosition);
@@ -103,7 +106,7 @@ async function handlePosition(position) {
     offRouteHits = 0;
   }
 
-  if (offRouteHits >= 2 && destination && Date.now() - lastRerouteAt >= REROUTE_COOLDOWN_MS) {
+  if (rerouteAllowed && offRouteHits >= 2 && destination && Date.now() - lastRerouteAt >= REROUTE_COOLDOWN_MS) {
     await reroute(position);
     return;
   }
@@ -185,5 +188,5 @@ function distanceFromRoute(position, coordinates = []) {
 
 function lowercaseFirst(text) {
   if (!text) return '';
-  return text.charAt(0).toLowerCase() + text.slice(1);
+  return text.charAt(0).toLocaleLowerCase('tr-TR') + text.slice(1);
 }

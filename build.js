@@ -36,13 +36,23 @@ const buildOptions = {
   bundle: true,
   format: 'esm',
   target: ['es2022', 'chrome100'],
-  sourcemap: true,
+  sourcemap: isWatch, // yayında kaynak haritası APK'ya girmesin (~15 MB)
+  loader: { '.ttf': 'base64' }, // PDF raporlarının Türkçe yazı tipi (core/pdf-font.js)
   minify: !isWatch,
   logLevel: 'info',
   // CI, APP_BUILD ortam değişkeniyle GitHub çalıştırma numarasını verir; uygulama içi güncelleme
   // bu numarayı yayınlanan en son sürümle karşılaştırır (yerel derlemede 0).
   define: { __APP_BUILD__: JSON.stringify(process.env.APP_BUILD || '0') },
 };
+
+/** ui/icons.js'e eklenip yazı tipine konmamış simge ekranda yazı olarak görünür: derlemede yakalanır. */
+function checkIcons() {
+  const map = fs.readFileSync(path.join(__dirname, 'www/src/ui/icons.js'), 'utf8').split('const ICON_MAP')[1].split('};')[0];
+  const used = [...map.matchAll(/:\s*'([a-z0-9_]+)'/g)].map((m) => m[1]);
+  const inFont = new Set(fs.readFileSync(path.join(__dirname, 'www/assets/fonts/simgeler.txt'), 'utf8').split(/\s+/));
+  const missing = used.filter((name) => !inFont.has(name));
+  if (missing.length) throw new Error(`Simge yazı tipinde eksik: ${missing.join(', ')} (scripts/simge-yazitipi.py çalıştırın)`);
+}
 
 /**
  * Derlemeyi çalıştırır. Watch modunda esbuild context API'si kullanılır.
@@ -54,6 +64,14 @@ async function run() {
     path.join(__dirname, 'node_modules/maplibre-gl/dist/maplibre-gl.css'),
     path.join(__dirname, 'www/dist/maplibre-gl.css'),
   );
+  // Leaflet (Harita sekmesi) stili de yerelden: internetsiz açılışta harita bozulmasın.
+  fs.copyFileSync(
+    path.join(__dirname, 'node_modules/leaflet/dist/leaflet.css'),
+    path.join(__dirname, 'www/dist/leaflet.css'),
+  );
+  fs.cpSync(path.join(__dirname, 'node_modules/leaflet/dist/images'), path.join(__dirname, 'www/dist/images'), { recursive: true });
+  fs.rmSync(path.join(__dirname, 'www/dist/app.bundle.js.map'), { force: true });
+  checkIcons();
   if (isWatch) {
     const ctx = await esbuild.context(buildOptions);
     await ctx.watch();

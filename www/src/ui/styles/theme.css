@@ -218,6 +218,8 @@ body.sda-fullscreen-nav [data-view="navigation"] {
      hız kartı onun ALTINDA kalıp kesik görünüyordu ("ekranın en üstünde
      kesik" şikayetinin gerçek sebebi buydu). env(safe-area-inset-top) bu
      boşluğu telafi eder. */
+  padding-left: 0;
+  padding-right: 0;
   padding-top: env(safe-area-inset-top, 24px);
   padding-bottom: 0;
   overflow: hidden;
@@ -236,15 +238,7 @@ body.sda-fullscreen-nav [data-view="navigation"] [data-map] {
   border-radius: 0;
 }
 
-body.sda-fullscreen-nav [data-view="navigation"] [data-speed-card] {
-  position: absolute;
-  top: 12px;
-  left: 12px;
-  right: 12px;
-  z-index: 10;
-  margin: 0 !important;
-  box-shadow: var(--sda-shadow-elevated);
-}
+body.sda-fullscreen-nav [data-view="navigation"] [data-status]:empty { display: none; }
 
 body.sda-fullscreen-nav [data-view="navigation"] [data-status] {
   position: absolute;

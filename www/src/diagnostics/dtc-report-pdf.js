@@ -7,6 +7,7 @@
  */
 
 import { jsPDF } from 'jspdf';
+import { useTurkishFont } from '../core/pdf-font.js';
 // bkz. trip/trip-report-pdf.js'teki aynı düzeltmenin notu.
 import 'jspdf-autotable';
 import { getDtcDescription } from './dtc-descriptions.js';
@@ -18,6 +19,7 @@ import { getDtcDescription } from './dtc-descriptions.js';
  */
 export function generateDtcPdfReport(codes, readAt) {
   const doc = new jsPDF();
+  const font = useTurkishFont(doc);
 
   doc.setFontSize(16);
   doc.text('Smart Drive AI - Arıza Kodu Raporu', 14, 18);
@@ -42,15 +44,18 @@ export function generateDtcPdfReport(codes, readAt) {
     }),
     theme: 'striped',
     headStyles: { fillColor: [255, 90, 95] },
-    styles: { fontSize: 9 },
+    styles: { font, fontSize: 9 },
+    margin: { top: 16, bottom: 16 },
   });
 
+  let noteY = doc.lastAutoTable.finalY + 8;
+  if (noteY > doc.internal.pageSize.getHeight() - 16) { doc.addPage(); noteY = 20; }
   doc.setFontSize(8);
   doc.setTextColor(120);
   doc.text(
     'Not: Onarım maliyeti tahmini içermez - maliyet araca ve bölgeye göre değişir.',
     14,
-    doc.lastAutoTable.finalY + 8,
+    noteY,
   );
 
   return doc.output('blob');

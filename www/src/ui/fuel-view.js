@@ -6,9 +6,13 @@
  * ---------------------------------------------------------------------------
  */
 
-import { addFuelPurchase, listFuelPurchases } from '../data/fuel-repository.js';
-import { addMaintenanceItem, listMaintenanceItems } from '../data/maintenance-repository.js';
-import { getEstimatedOdometerKm } from '../fuel/odometer-estimator.js';
+import { addFuelPurchase, listFuelPurchases, deleteFuelPurchase } from '../data/fuel-repository.js';
+import { addMaintenanceItem, listMaintenanceItems, updateMaintenanceItem, deleteMaintenanceItem } from '../data/maintenance-repository.js';
+import { getMaintenanceStatus, maintenanceText } from '../maintenance/maintenance-status.js';
+import { clearMaintenanceAlert } from '../maintenance/maintenance-reminder.js';
+import { escapeHtml } from '../core/html.js';
+import { onViewChange } from '../core/view-router.js';
+import { getEstimatedOdometerKm, setOdometerBaseline } from '../fuel/odometer-estimator.js';
 import { renderFuelPriceChart } from '../charts/fuel-chart.js';
 import { getFuelStationCache, onFuelStationCacheUpdate, forceRefreshFuelStationCache } from '../maps/fuel-station-cache.js';
 import { registerRefreshHandler } from '../core/refresh-registry.js';
@@ -16,6 +20,8 @@ import { consumePendingFuelSelection } from '../core/pending-fuel-selection.js';
 import { openFuelRegionPicker } from './fuel-region-view.js';
 import { brandBadgeMarkup } from './components/brand-badge.js';
 import { logWarn } from '../core/logger.js';
+
+const LAST_FUEL_KEY = 'sda.fuel.last-type';
 
 /** @type {{value: string, label: string}[]} Bakım kalemi türleri (spesifikasyondaki liste). */
 const MAINTENANCE_TYPES = [
@@ -60,17 +66,27 @@ export function initFuelView() {
       <p data-last-odometer-hint class="sda-card__label" style="margin:0;"></p>
       <button type="submit" class="sda-nav-btn" style="background:var(--sda-accent-soft);">Kaydet</button>
     </form>
-    <canvas data-fuel-chart height="140" style="margin-bottom:16px;"></canvas>
+    <div data-fuel-chart-box hidden style="position:relative; height:160px; margin-bottom:16px;"><canvas data-fuel-chart></canvas></div>
     <div data-fuel-list style="margin-bottom:24px;"></div>
 
     <h3 style="margin:4px 0;">Bölgedeki Yakıt Fiyatları</h3>
     <div data-fuel-price-list style="margin-bottom:24px;"></div>
 
     <h3 style="margin:4px 0;">Bakım</h3>
+    <form data-odometer-form class="sda-card" style="display:grid; gap:8px; margin-bottom:12px;">
+      <p data-odometer-text class="sda-card__label" style="margin:0;"></p>
+      <div style="display:flex; gap:8px;">
+        <input name="km" type="number" step="1" min="1" required inputmode="numeric" placeholder="Göstergedeki kilometre" aria-label="Göstergedeki kilometre" style="padding:8px; flex:1; min-width:0;">
+        <button type="submit" class="sda-nav-btn" style="background:var(--sda-accent-soft);">Kaydet</button>
+      </div>
+    </form>
     <form data-maintenance-form class="sda-card" style="display:grid; gap:8px; margin-bottom:16px;">
       <select name="type" style="padding:8px;">
         ${MAINTENANCE_TYPES.map((t) => `<option value="${t.value}">${t.label}</option>`).join('')}
       </select>
+      <label class="sda-card__label">Son yapıldığı tarih
+        <input name="lastDoneDate" type="date" style="padding:8px; width:100%; box-sizing:border-box;">
+      </label>
       <input name="lastDoneKm" type="number" step="1" placeholder="Son yapılan km (opsiyonel)" style="padding:8px;">
       <input name="intervalKm" type="number" step="1" placeholder="Aralık (km, opsiyonel)" style="padding:8px;">
       <input name="intervalMonths" type="number" step="1" placeholder="Aralık (ay, opsiyonel)" style="padding:8px;">
@@ -81,6 +97,8 @@ export function initFuelView() {
 
   bindFuelForm(container);
   bindMaintenanceForm(container);
+  bindOdometerForm(container);
+  bindListActions(container);
   void renderFuelSection(container);
   renderFuelPriceList(container);
 
@@ -94,6 +112,12 @@ export function initFuelView() {
   void renderMaintenanceSection(container);
   populateStationSelect(container);
   onFuelStationCacheUpdate(() => renderFuelPriceList(container));
+  // Yolculuklarla birlikte tahmini km de ilerler: ekran her açıldığında güncel gösterilir.
+  onViewChange((view) => {
+    if (view !== 'fuel') return;
+    void renderFuelSection(container);
+    void renderMaintenanceSection(container);
+  });
 }
 
 /**
@@ -111,13 +135,17 @@ function populateStationSelect(container) {
   if (!select) return;
 
   const cached = getFuelStationCache();
-  const withPrice = cached.prices.filter((s) => s.benzin !== null || s.motorin !== null || s.lpg !== null);
+  const withPrice = cached.prices.filter((s) => s.benzin != null || s.motorin != null || s.lpg != null);
 
   const rebuildOptions = () => {
     const fuelType = fuelTypeSelect?.value ?? 'lpg';
-    const eligible = withPrice.filter((s) => s[fuelType] !== null);
+    const eligible = withPrice.filter((s) => s[fuelType] != null);
+    const chosen = select.selectedOptions[0]?.dataset.brand;
     select.innerHTML = '<option value="">İstasyon seç (fiyat otomatik dolsun)...</option>'
-      + eligible.map((s, i) => `<option value="${i}">${s.dagitici} - ${s[fuelType]} ₺/L</option>`).join('');
+      + eligible.map((s, i) => `<option value="${i}" data-brand="${escapeHtml(s.dagitici)}">${escapeHtml(s.dagitici)} - ${s[fuelType]} ₺/L</option>`).join('');
+    // Fiyatlar arka planda yenilenince kullanıcının seçtiği istasyon kaybolmasın.
+    const again = chosen ? eligible.findIndex((s) => s.dagitici === chosen) : -1;
+    if (again !== -1) select.value = String(again);
     return eligible;
   };
 
@@ -135,7 +163,7 @@ function populateStationSelect(container) {
   const currentPricePerLiter = () => {
     const manuel = parseFloat(priceInput?.value);
     if (manuel > 0) return manuel;
-    const station = eligibleStations[Number(select.value)];
+    const station = select.value === '' ? null : eligibleStations[Number(select.value)];
     const fuelType = fuelTypeSelect?.value ?? 'lpg';
     return station?.[fuelType] ?? null;
   };
@@ -160,14 +188,27 @@ function populateStationSelect(container) {
     }
   };
 
+  // Son kullanılan yakıt türü hatırlanır.
+  try {
+    const last = localStorage.getItem(LAST_FUEL_KEY);
+    if (fuelTypeSelect && last && [...fuelTypeSelect.options].some((o) => o.value === last)) {
+      fuelTypeSelect.value = last;
+      eligibleStations = rebuildOptions();
+    }
+  } catch { /* önemsiz */ }
+
   fuelTypeSelect?.addEventListener('change', () => {
+    try { localStorage.setItem(LAST_FUEL_KEY, fuelTypeSelect.value); } catch { /* önemsiz */ }
     eligibleStations = rebuildOptions();
+    // Önceki yakıtın fiyatı alanda kalıp yeni yakıta uygulanmasın.
+    const price = eligibleStations[Number(select.value)]?.[fuelTypeSelect.value];
+    if (priceInput) priceInput.value = select.value !== '' && price != null ? price : '';
     recalcAmountFromLiters();
   });
   select.addEventListener('change', () => {
     // İstasyon seçilince birim fiyatı "Birim Fiyat" alanına da yazar - hem
     // görünür olsun hem kullanıcı isterse üzerine yazıp değiştirebilsin.
-    const station = eligibleStations[Number(select.value)];
+    const station = select.value === '' ? null : eligibleStations[Number(select.value)];
     const fuelType = fuelTypeSelect?.value ?? 'lpg';
     const fiyat = station?.[fuelType];
     if (priceInput && fiyat != null) priceInput.value = fiyat;
@@ -181,27 +222,28 @@ function populateStationSelect(container) {
   // seçim varsa (bkz. core/pending-fuel-selection.js), yakıt türünü ve
   // istasyonu ONA göre önceden seçip birim fiyatı hemen uygular - kullanıcı
   // yalnızca litre girip Kaydet'e basar.
-  const pending = consumePendingFuelSelection();
-  if (pending) {
-    if (fuelTypeSelect) fuelTypeSelect.value = pending.fuelType;
+  const applyPending = () => {
+    const pending = consumePendingFuelSelection();
+    if (!pending) return;
+    if (fuelTypeSelect && pending.fuelType) fuelTypeSelect.value = pending.fuelType;
     eligibleStations = rebuildOptions();
-    const matchIndex = eligibleStations.findIndex(
-      (s) => s.dagitici.toLocaleLowerCase('tr') === pending.brand.toLocaleLowerCase('tr'),
-    );
-    if (matchIndex !== -1) {
-      select.value = String(matchIndex);
-      const fiyat = eligibleStations[matchIndex]?.[pending.fuelType];
-      if (priceInput && fiyat != null) priceInput.value = fiyat;
-      recalcAmountFromLiters();
-    }
-  }
+    const fuelType = fuelTypeSelect?.value ?? 'lpg';
+    const wanted = pending.brand.toLocaleLowerCase('tr');
+    const matchIndex = eligibleStations.findIndex((s) => s.dagitici.toLocaleLowerCase('tr') === wanted);
+    if (matchIndex === -1) return;
+    select.value = String(matchIndex);
+    if (priceInput) priceInput.value = eligibleStations[matchIndex][fuelType];
+    recalcAmountFromLiters();
+  };
+  applyPending();
+  onViewChange((view) => { if (view === 'fuel') applyPending(); });
 
   // Önbellek arka planda tazelendiğinde (periyodik/konum değişimi) listeyi
   // sessizce güncel tut - kullanıcı formu açık bırakmış olsa bile.
   onFuelStationCacheUpdate(() => {
     const newCached = getFuelStationCache();
     withPrice.length = 0;
-    withPrice.push(...newCached.prices.filter((s) => s.benzin !== null || s.motorin !== null || s.lpg !== null));
+    withPrice.push(...newCached.prices.filter((s) => s.benzin != null || s.motorin != null || s.lpg != null));
     eligibleStations = rebuildOptions();
   });
 }
@@ -211,13 +253,6 @@ function populateStationSelect(container) {
  */
 function bindFuelForm(container) {
   const form = container.querySelector('[data-fuel-form]');
-
-  const hintEl = container.querySelector('[data-last-odometer-hint]');
-  if (hintEl) {
-    getEstimatedOdometerKm().then((km) => {
-      hintEl.textContent = km != null ? `Son bilinen (tahmini) km: ${Math.round(km).toLocaleString('tr-TR')} km` : '';
-    });
-  }
 
   form?.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -236,7 +271,14 @@ function bindFuelForm(container) {
       price_per_liter: amount / liters,
     });
 
+    if (odometer) {
+      await setOdometerBaseline(odometer);
+      void renderMaintenanceSection(container);
+    }
+
+    const fuelType = data.get('fuelType');
     form.reset();
+    form.elements.fuelType.value = fuelType;
     await renderFuelSection(container);
   });
 }
@@ -298,7 +340,15 @@ function renderFuelPriceList(container) {
 async function renderFuelSection(container) {
   const purchases = await listFuelPurchases();
 
+  const hintEl = container.querySelector('[data-last-odometer-hint]');
+  if (hintEl) {
+    const km = await getEstimatedOdometerKm();
+    hintEl.textContent = km != null ? `Son bilinen (tahmini) km: ${Math.round(km).toLocaleString('tr-TR')} km` : '';
+  }
+
   const canvas = container.querySelector('[data-fuel-chart]');
+  const chartBox = container.querySelector('[data-fuel-chart-box]');
+  if (chartBox) chartBox.hidden = purchases.length < 2; // tek kayıtla çizgi olmaz
   if (canvas) renderFuelPriceChart(canvas, purchases);
 
   const listEl = container.querySelector('[data-fuel-list]');
@@ -310,9 +360,12 @@ async function renderFuelSection(container) {
   }
 
   listEl.innerHTML = purchases.map((p) => `
-    <div class="sda-card" style="margin-bottom:8px;">
-      <p class="sda-card__label">${new Date(p.purchased_at).toLocaleDateString('tr-TR')}</p>
+    <div class="sda-card" style="margin-bottom:8px; display:flex; align-items:center; gap:8px;">
+      <div style="flex:1; min-width:0;">
+      <p class="sda-card__label">${new Date(p.purchased_at).toLocaleDateString('tr-TR')}${p.odometer_km ? ` · ${Math.round(p.odometer_km).toLocaleString('tr-TR')} km` : ''}</p>
       <p class="sda-card__value" style="font-size:1rem;">${p.liters.toFixed(1)} L · ${p.amount.toFixed(2)} ₺ · ${(p.amount / p.liters).toFixed(2)} ₺/L</p>
+      </div>
+      <button type="button" data-delete-fuel="${p.id}" class="sda-btn sda-btn--danger sda-btn--sm">Sil</button>
     </div>
   `).join('');
 }
@@ -330,12 +383,16 @@ function bindMaintenanceForm(container) {
     const lastDoneKm = data.get('lastDoneKm') ? parseFloat(data.get('lastDoneKm')) : null;
     const intervalKm = data.get('intervalKm') ? parseFloat(data.get('intervalKm')) : null;
     const intervalMonths = data.get('intervalMonths') ? parseInt(data.get('intervalMonths'), 10) : null;
+    if (!intervalKm && !intervalMonths) {
+      window.alert('Km ya da ay aralığından en az birini girin.');
+      return;
+    }
 
     await addMaintenanceItem({
       type,
       label: typeInfo?.label ?? type,
       last_done_km: lastDoneKm,
-      last_done_date: lastDoneKm !== null ? Date.now() : null,
+      last_done_date: data.get('lastDoneDate') ? new Date(`${data.get('lastDoneDate')}T12:00:00`).getTime() : Date.now(),
       interval_km: intervalKm,
       interval_months: intervalMonths,
       notes: null,
@@ -351,6 +408,12 @@ function bindMaintenanceForm(container) {
  */
 async function renderMaintenanceSection(container) {
   const [items, odometerKm] = await Promise.all([listMaintenanceItems(), getEstimatedOdometerKm()]);
+  const odometerText = container.querySelector('[data-odometer-text]');
+  if (odometerText) {
+    odometerText.textContent = odometerKm != null
+      ? `Tahmini kilometre: ${Math.round(odometerKm).toLocaleString('tr-TR')} km (kayıtlı yolculuklarla ilerler)`
+      : 'Bakıma kalan km hesaplansın diye aracın kilometresini bir kez girin.';
+  }
   const listEl = container.querySelector('[data-maintenance-list]');
   if (!listEl) return;
 
@@ -360,20 +423,58 @@ async function renderMaintenanceSection(container) {
   }
 
   listEl.innerHTML = items.map((item) => {
-    const kmRemaining = item.interval_km && item.last_done_km !== null && odometerKm !== null
-      ? (item.last_done_km + item.interval_km) - odometerKm
-      : null;
-    const isDue = kmRemaining !== null && kmRemaining <= 0;
-
+    const status = getMaintenanceStatus(item, odometerKm);
     return `
-      <div class="sda-card" style="margin-bottom:8px; ${isDue ? 'border-color: var(--sda-danger);' : ''}">
-        <p class="sda-card__label">${item.label}</p>
-        <p class="sda-card__value" style="font-size:1rem; ${isDue ? 'color: var(--sda-danger);' : ''}">
-          ${kmRemaining !== null
-            ? (isDue ? 'Süresi geçti' : `~${Math.round(kmRemaining)} km kaldı`)
-            : 'Tahmini km sayacı bekleniyor'}
-        </p>
+      <div class="sda-card" style="margin-bottom:8px; ${status.due ? 'border-color: var(--sda-danger);' : ''}">
+        <p class="sda-card__label">${escapeHtml(item.label)}</p>
+        <p class="sda-card__value" style="font-size:1rem; ${status.due ? 'color: var(--sda-danger);' : ''}">${maintenanceText(status)}</p>
+        <div style="display:flex; gap:8px; margin-top:8px;">
+          <button type="button" data-done-maintenance="${item.id}" class="sda-btn sda-btn--secondary sda-btn--sm">Bugün yapıldı</button>
+          <button type="button" data-delete-maintenance="${item.id}" class="sda-btn sda-btn--danger sda-btn--sm">Sil</button>
+        </div>
       </div>
     `;
   }).join('');
+}
+
+/** Göstergedeki gerçek km: bakım hesabının başlangıç noktası. */
+function bindOdometerForm(container) {
+  const form = container.querySelector('[data-odometer-form]');
+  form?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const km = parseFloat(new FormData(form).get('km'));
+    if (!(km > 0)) return;
+    await setOdometerBaseline(km);
+    form.reset();
+    await renderMaintenanceSection(container);
+  });
+}
+
+/** Yakıt ve bakım listelerindeki "Sil" / "Bugün yapıldı" düğmeleri. */
+function bindListActions(container) {
+  container.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-delete-fuel], [data-delete-maintenance], [data-done-maintenance]');
+    if (!button) return;
+    const { deleteFuel, deleteMaintenance, doneMaintenance } = button.dataset;
+    if (deleteFuel) {
+      if (!window.confirm('Bu yakıt kaydı silinsin mi?')) return;
+      await deleteFuelPurchase(Number(deleteFuel));
+      await renderFuelSection(container);
+      return;
+    }
+    if (deleteMaintenance) {
+      if (!window.confirm('Bu bakım kalemi silinsin mi?')) return;
+      await deleteMaintenanceItem(Number(deleteMaintenance));
+      await clearMaintenanceAlert(Number(deleteMaintenance));
+    } else {
+      if (!window.confirm('Bakım bugün yapıldı olarak işaretlensin mi?')) return;
+      const km = await getEstimatedOdometerKm();
+      await updateMaintenanceItem(Number(doneMaintenance), {
+        last_done_date: Date.now(),
+        ...(km != null ? { last_done_km: Math.round(km) } : {}),
+      });
+      await clearMaintenanceAlert(Number(doneMaintenance));
+    }
+    await renderMaintenanceSection(container);
+  });
 }

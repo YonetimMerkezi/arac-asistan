@@ -10,6 +10,7 @@
 import { Preferences } from '@capacitor/preferences';
 import { listMaintenanceItems } from '../data/maintenance-repository.js';
 import { getEstimatedOdometerKm } from '../fuel/odometer-estimator.js';
+import { getMaintenanceStatus } from './maintenance-status.js';
 import { speak } from '../voice/tts.js';
 import { logInfo } from '../core/logger.js';
 
@@ -30,7 +31,7 @@ export async function checkMaintenanceDue() {
 
   const alertedIds = await getAlertedIds();
   const now = Date.now();
-  const newlyDue = items.filter((item) => !alertedIds.has(item.id) && isDue(item, odometerKm, now));
+  const newlyDue = items.filter((item) => !alertedIds.has(item.id) && getMaintenanceStatus(item, odometerKm, now).due);
 
   for (const item of newlyDue) {
     alertedIds.add(item.id);
@@ -52,33 +53,20 @@ export async function getNextUpcomingMaintenance() {
   const [items, odometerKm] = await Promise.all([listMaintenanceItems(), getEstimatedOdometerKm()]);
   if (items.length === 0) return null;
 
+  // Km ya da süre sınırına en çok yaklaşmış kalem (süre, günde ~40 km sayılarak km ile karşılaştırılır).
+  const distance = ({ kmRemaining, daysRemaining }) => Math.min(kmRemaining ?? Infinity, (daysRemaining ?? Infinity) * 40);
   const withRemaining = items
-    .filter((item) => item.interval_km && item.last_done_km !== null && odometerKm !== null)
-    .map((item) => ({
-      item,
-      kmRemaining: (item.last_done_km + item.interval_km) - odometerKm,
-    }))
-    .sort((a, b) => a.kmRemaining - b.kmRemaining);
+    .map((item) => ({ item, ...getMaintenanceStatus(item, odometerKm) }))
+    .filter((x) => x.kmRemaining !== null || x.daysRemaining !== null)
+    .sort((a, b) => distance(a) - distance(b));
 
   return withRemaining[0] ?? null;
 }
 
-/**
- * Bir kalemin süresinin dolup dolmadığını (km veya tarih bazında) belirler.
- * @param {import('../data/maintenance-repository.js').MaintenanceItem} item
- * @param {number|null} odometerKm
- * @param {number} nowUnixMs
- * @returns {boolean}
- */
-function isDue(item, odometerKm, nowUnixMs) {
-  const kmDue = item.interval_km && item.last_done_km !== null && odometerKm !== null
-    && odometerKm >= item.last_done_km + item.interval_km;
-
-  const monthsMs = (item.interval_months ?? 0) * 30 * 24 * 3600 * 1000;
-  const dateDue = item.interval_months && item.last_done_date !== null
-    && nowUnixMs >= item.last_done_date + monthsMs;
-
-  return Boolean(kmDue || dateDue);
+/** Bakım yapıldı/silindi: bir sonraki süresi dolduğunda yeniden hatırlatılsın. */
+export async function clearMaintenanceAlert(id) {
+  const ids = await getAlertedIds();
+  if (ids.delete(id)) await saveAlertedIds(ids);
 }
 
 /**

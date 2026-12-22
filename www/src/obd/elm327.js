@@ -419,8 +419,11 @@ export async function discoverSupportedPids() {
     for (let attempt = 1; attempt <= attempts && !bytes; attempt += 1) {
       try {
         const response = await sendCommand(`01${pidHex}`, isFirst ? { timeoutMs: SEARCH_TIMEOUT_MS } : {});
-        const extracted = extractDataBytes(response, '41', pidHex);
-        if (extracted && extracted.length === 4) bytes = extracted;
+        // Birden fazla beyin (motor, şanzıman...) ayrı satırlarda yanıtlayabilir: destek listeleri birleştirilir.
+        const masks = responseMessages(response)
+          .filter((m) => m[0] === 0x41 && m[1] === groupStart && m.length >= 6)
+          .map((m) => m.slice(2, 6));
+        if (masks.length) bytes = masks.reduce((all, m) => all.map((b, i) => b | m[i]));
         else if (attempt < attempts) await sleep(1500); // ECU henüz hazır değil (SEARCHING / UNABLE TO CONNECT)
       } catch (error) {
         lastError = error;
@@ -597,15 +600,7 @@ export async function readProtocolNumber() {
  */
 export async function readVin() {
   try {
-    const response = await sendCommand('0902');
-    const hexPairs = response
-      .split(/\s+/)
-      .filter((token) => /^[0-9A-Fa-f]{2}$/.test(token));
-
-    // Yanıt "49 02 01 <VIN byte'ları...>" biçimindedir; ilk üç byte başlıktır.
-    const vinBytes = hexPairs.slice(3).map((h) => parseInt(h, 16));
-    const vin = vinBytes.map((b) => String.fromCharCode(b)).join('').trim();
-    return vin.length >= 11 ? vin : null;
+    return parseVinResponse(await sendCommand('0902'));
   } catch (error) {
     logWarn('elm327', 'VIN okunamadı', error);
     return null;
@@ -639,15 +634,18 @@ export async function readFuelType() {
 
 /**
  * Aracın hafızasındaki arıza kodlarını (DTC) okur (Mod 03).
- * @returns {Promise<string[]>} ör. ["P0301", "P0420"]. Kod yoksa boş dizi.
+ * @returns {Promise<string[]|null>} ör. ["P0301", "P0420"]. Kod yoksa boş dizi; araç yanıt vermediyse null
+ *   ("okunamadı" ile "arıza yok" karışmasın).
  */
 export async function readDtcCodes() {
   try {
     const response = await sendCommand('03');
+    const kind = classifyResponse(response);
+    if (kind === 'ecu-error' || kind === 'unknown-command') return null;
     return parseDtcResponse(response, '43');
   } catch (error) {
     logWarn('elm327', 'Arıza kodları okunamadı', error);
-    return [];
+    return null;
   }
 }
 
@@ -667,58 +665,95 @@ export async function clearDtcCodes() {
 }
 
 /**
- * Mod 03/07 yanıtındaki ham hex byte çiftlerini standart DTC koduna
- * (ör. "P0301") çevirir. Her kod 2 byte (4 hex karakter) ile temsil edilir;
- * "0000" kod yokluğunu belirtir ve atlanır.
+ * ELM327 yanıtını mesajlara ayırır (başlıklar kapalı, ATH0). Her satır ayrı bir mesajdır; CAN'de uzun yanıtlar
+ * önce uzunluk ("014"), sonra numaralı satırlarla ("0: 49 02 01 ...", "1: ...") gelir: bunlar birleştirilir ve
+ * dolgu baytları uzunluğa göre atılır.
+ * @param {string} response
+ * @returns {number[][]}
+ */
+export function responseMessages(response) {
+  const messages = [];
+  let multi = null;
+  const flush = () => {
+    if (multi?.bytes.length) messages.push(multi.length ? multi.bytes.slice(0, multi.length) : multi.bytes);
+    multi = null;
+  };
+  const toBytes = (text) => (text.match(/\b[0-9A-F]{2}\b/g) ?? []).map((h) => parseInt(h, 16));
+
+  for (const raw of String(response).toUpperCase().split(/[\r\n]+/)) {
+    // "SEARCHING...41 00 ..." / "BUS INIT: OK 41 ..." biçiminde durum yazısı veriyle aynı satırda gelebilir.
+    const line = raw.replace(/\0/g, '').replace(/^.*(?:\.\.\.|\bOK\b)/, '').trim();
+    if (!line) continue;
+    if (/^[0-9A-F]{3}$/.test(line)) {
+      flush();
+      multi = { length: parseInt(line, 16), bytes: [] };
+      continue;
+    }
+    const part = /^([0-9A-F]):\s*(.*)$/.exec(line);
+    if (part) {
+      if (!multi) multi = { length: 0, bytes: [] };
+      multi.bytes.push(...toBytes(part[2]));
+      continue;
+    }
+    if (!/^[0-9A-F]{2}(\s+[0-9A-F]{2})*$/.test(line)) continue; // "SEARCHING...", "NO DATA" vb.
+    flush();
+    messages.push(toBytes(line));
+  }
+  flush();
+  return messages;
+}
+
+/**
+ * Mod 03/07 yanıtını standart arıza kodlarına (ör. "P0301") çevirir. Her kod 2 bayttır; "00 00" boş yerdir.
+ * CAN araçlarda "43"ten sonraki bayt KOD SAYISIDIR, eski protokollerde yoktur (orada her satır tam 3 kodluk
+ * 6 bayttır): kalan bayt sayısı tekse ilk bayt sayıdır ve atlanır.
  * @param {string} response
  * @param {string} modeEcho - ör. "43" (Mod 03 yanıt eko'su).
  * @returns {string[]}
  */
-function parseDtcResponse(response, modeEcho) {
-  const tokens = response
-    .toUpperCase()
-    .split(/\s+/)
-    .filter((t) => /^[0-9A-F]{2}$/.test(t));
-
-  const startIndex = tokens.findIndex((t) => t === modeEcho);
-  const dataBytes = startIndex === -1 ? tokens : tokens.slice(startIndex + 1);
-
-  const codes = [];
-  for (let i = 0; i + 1 < dataBytes.length; i += 2) {
-    const firstByte = parseInt(dataBytes[i], 16);
-    const secondByte = parseInt(dataBytes[i + 1], 16);
-    if (firstByte === 0 && secondByte === 0) continue;
-
-    const letters = ['P', 'C', 'B', 'U'];
-    const letter = letters[(firstByte >> 6) & 0x03];
-    const firstDigit = (firstByte >> 4) & 0x03;
-    const secondDigit = (firstByte & 0x0F).toString(16).toUpperCase();
-    const thirdDigit = ((secondByte >> 4) & 0x0F).toString(16).toUpperCase();
-    const fourthDigit = (secondByte & 0x0F).toString(16).toUpperCase();
-
-    codes.push(`${letter}${firstDigit}${secondDigit}${thirdDigit}${fourthDigit}`);
+export function parseDtcResponse(response, modeEcho) {
+  const mode = parseInt(modeEcho, 16);
+  const codes = new Set();
+  for (const message of responseMessages(response)) {
+    if (message[0] !== mode) continue;
+    let data = message.slice(1);
+    if (data.length % 2 === 1) data = data.slice(1, 1 + data[0] * 2);
+    for (let i = 0; i + 1 < data.length; i += 2) {
+      const [a, b] = [data[i], data[i + 1]];
+      if (a === 0 && b === 0) continue;
+      const digits = (((a & 0x3F) << 8) | b).toString(16).toUpperCase().padStart(4, '0');
+      codes.add(`${'PCBU'[a >> 6]}${digits}`);
+    }
   }
-  return codes;
+  return [...codes];
 }
 
 /**
- * ELM327'nin ham hex yanıtından (ör. "41 0C 1A F8") veri byte'larını
- * ayıklar; mod ve PID eko'sunu doğrulayıp geri kalan byte'ları sayıya çevirir.
+ * Mod 09 PID 02 yanıtından şasi numarasını (17 karakter) çıkarır. CAN'de tek (birleşik) mesaj, eski protokollerde
+ * her biri "49 02 <sıra>" ile başlayan 5 satır gelir.
+ * @param {string} response
+ * @returns {string|null}
+ */
+export function parseVinResponse(response) {
+  const text = responseMessages(response)
+    .filter((m) => m[0] === 0x49 && m[1] === 0x02)
+    .flatMap((m) => m.slice(3))
+    .map((b) => String.fromCharCode(b))
+    .join('')
+    .replace(/[^A-Z0-9]/g, '');
+  return text.length >= 17 ? text.slice(-17) : null;
+}
+
+/**
+ * Yanıttan istenen mod ve PID'in veri baytlarını döndürür (birden fazla beyin yanıtlarsa ilki).
  * @param {string} response
  * @param {string} expectedModeEcho - ör. "41" (Mod 01 yanıt eko'su).
  * @param {string} expectedPid
  * @returns {number[]|null}
  */
 function extractDataBytes(response, expectedModeEcho, expectedPid) {
-  const tokens = response
-    .toUpperCase()
-    .split(/\s+/)
-    .filter((t) => /^[0-9A-F]{2}$/.test(t));
-
-  const modeIndex = tokens.findIndex(
-    (t, i) => t === expectedModeEcho && tokens[i + 1] === expectedPid,
-  );
-  if (modeIndex === -1) return null;
-
-  return tokens.slice(modeIndex + 2).map((h) => parseInt(h, 16));
+  const mode = parseInt(expectedModeEcho, 16);
+  const pid = parseInt(expectedPid, 16);
+  const message = responseMessages(response).find((m) => m[0] === mode && m[1] === pid);
+  return message ? message.slice(2) : null;
 }

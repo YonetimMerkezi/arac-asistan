@@ -37,3 +37,16 @@ export function haversineDistanceKm(lat1, lon1, lat2, lon2) {
 function toRadians(degrees) {
   return (degrees * Math.PI) / 180;
 }
+
+/** İki nokta arasındaki yön (derece, 0-360, kuzey = 0). */
+export function bearingDeg(lat1, lon1, lat2, lon2) {
+  const [p1, p2, dLon] = [toRadians(lat1), toRadians(lat2), toRadians(lon2 - lon1)];
+  const y = Math.sin(dLon) * Math.cos(p2);
+  const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dLon);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+/** İki yön arasındaki işaretli fark (-180..180). */
+export function angleDiff(a, b) {
+  return ((a - b + 540) % 360) - 180;
+}

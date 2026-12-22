@@ -16,7 +16,9 @@ import { speak } from './tts.js';
 import { getLivePidValue } from '../core/vehicle-live-data-store.js';
 import { getLastPosition } from '../core/gps-tracker.js';
 import { getFavoriteLocation } from '../maps/favorites-store.js';
-import { getDrivingRoute } from '../maps/route-service.js';
+import { getSpeedLimitNear } from '../maps/speed-limit-service.js';
+import { startFavoriteNavigation } from '../ui/navigation-drive-view.js';
+import { navigateTo } from '../core/view-router.js';
 import { findNearbyPoi } from '../maps/poi-search.js';
 import { getFuelPrices } from '../maps/fuel-price-service.js';
 import { reverseGeocodeIlIlce } from '../maps/reverse-geocode.js';
@@ -82,7 +84,11 @@ const COMMAND_RULES = [
     respond: () => describePid('42', 'Akü voltajı'),
   },
   {
-    test: (t) => t.includes('hız') && !t.includes('sınırı'),
+    test: (t) => /hız (sınırı|limiti)/.test(t),
+    respond: () => announceSpeedLimit(),
+  },
+  {
+    test: (t) => t.includes('hız'),
     respond: () => describePid('0D', 'Anlık hız'),
   },
   {
@@ -118,8 +124,8 @@ const COMMAND_RULES = [
     respond: () => announceNearestFuelStation(),
   },
   {
-    test: (t) => t.includes('ucuz mazot') || t.includes('ucuz benzin'),
-    respond: () => announceCheapestFuel(),
+    test: (t) => t.includes('ucuz'),
+    respond: (t) => announceCheapestFuel(t),
   },
   {
     test: (t) => t.includes('bakım ne zaman') || t.includes('bakım zamanı'),
@@ -166,7 +172,7 @@ function handleTranscript(rawTranscript) {
   }
 
   void (async () => {
-    const response = await rule.respond();
+    const response = await rule.respond(normalized);
     logInfo('voice-commands', `Komut eşleşti: "${normalized}" -> "${response}"`);
     void speak(response);
   })();
@@ -180,28 +186,16 @@ function handleTranscript(rawTranscript) {
  * @returns {Promise<string>}
  */
 async function navigateToFavorite(favoriteId, label) {
-  const favorite = getFavoriteLocation(favoriteId);
-  if (!favorite) {
-    return `${label} konumu henüz kayıtlı değil. Navigasyon ekranından ${label.toLowerCase()} konumunuzu kaydedebilirsiniz.`;
+  if (!getFavoriteLocation(favoriteId)) {
+    return `${label} konumu henüz kayıtlı değil. Navigasyon ekranından kaydedebilirsiniz.`;
   }
-
-  const current = getLastPosition();
-  if (!current) {
-    return 'Konumunuz henüz alınamadı.';
-  }
-
-  const routes = await getDrivingRoute(
-    { lat: current.latitude, lon: current.longitude },
-    { lat: favorite.lat, lon: favorite.lon },
-  );
-
-  if (!routes || routes.length === 0) {
-    return 'Rota şu anda hesaplanamıyor, internet bağlantınızı kontrol edin.';
-  }
-
-  const route = routes[0];
-  return `${label}e ${route.distanceKm.toFixed(0)} kilometre, tahmini ${Math.round(route.durationMinutes)} dakika. Rota navigasyon ekranında.`;
+  navigateTo('navigation-drive');
+  // Başarılıysa navigasyon kendi "başladı" cümlesini okur; burada tekrarlanmaz.
+  return await startFavoriteNavigation(favoriteId) ? '' : 'Rota şu anda hesaplanamadı. Konumunuzu ve internet bağlantınızı kontrol edin.';
 }
+
+/** Ondalık sayıyı Türkçe okunacak biçimde yazar ("3,4"; nokta sıra sayısı gibi okunuyor). */
+const spoken = (value, digits) => value.toFixed(digits).replace('.', ',');
 
 /**
  * "En yakın akaryakıt istasyonu" komutu için.
@@ -219,7 +213,7 @@ async function announceNearestFuelStation() {
   }
 
   const nearest = results[0];
-  return `En yakın akaryakıt istasyonu ${nearest.distanceKm.toFixed(1)} kilometre uzaklıkta.`;
+  return `En yakın akaryakıt istasyonu ${spoken(nearest.distanceKm, 1)} kilometre uzaklıkta.`;
 }
 
 /**
@@ -229,12 +223,12 @@ async function announceNearestFuelStation() {
  */
 async function announceAverageConsumption() {
   const { totalDistanceKm, totalFuelL } = await getAggregateTripStats();
-  if (totalDistanceKm < 1) {
+  if (totalDistanceKm < 1 || totalFuelL <= 0) {
     return 'Henüz yeterli yolculuk verisi yok.';
   }
 
   const litersPer100Km = (totalFuelL / totalDistanceKm) * 100;
-  return `Ortalama tüketiminiz 100 kilometrede ${litersPer100Km.toFixed(1)} litre.`;
+  return `Ortalama tüketiminiz 100 kilometrede ${spoken(litersPer100Km, 1)} litre.`;
 }
 
 /**
@@ -242,7 +236,9 @@ async function announceAverageConsumption() {
  * fiyatlarından en ucuz benzini bulup seslendirir.
  * @returns {Promise<string>}
  */
-async function announceCheapestFuel() {
+async function announceCheapestFuel(request) {
+  const fuel = /mazot|motorin|dizel/.test(request) ? { key: 'motorin', label: 'motorin' }
+    : /lpg|otogaz|gaz/.test(request) ? { key: 'lpg', label: 'LPG' } : { key: 'benzin', label: 'benzin' };
   const current = getLastPosition();
   if (!current) {
     return 'Konumunuz henüz alınamadı.';
@@ -254,13 +250,13 @@ async function announceCheapestFuel() {
   }
 
   const prices = await getFuelPrices(location.il, location.ilce, current.longitude);
-  const withPrice = prices.filter((p) => p.benzin !== null);
+  const withPrice = prices.filter((p) => p[fuel.key] != null);
   if (withPrice.length === 0) {
-    return `${location.il} için yakıt fiyatı bulunamadı.`;
+    return `${location.il} için ${fuel.label} fiyatı bulunamadı.`;
   }
 
-  const cheapest = withPrice.reduce((min, s) => (s.benzin < min.benzin ? s : min));
-  return `En ucuz benzin ${cheapest.dagitici}'de, litresi ${cheapest.benzin} lira.`;
+  const cheapest = withPrice.reduce((min, s) => (s[fuel.key] < min[fuel.key] ? s : min));
+  return `En ucuz ${fuel.label}: ${cheapest.dagitici}, litresi ${spoken(cheapest[fuel.key], 2)} lira.`;
 }
 
 /**
@@ -273,11 +269,14 @@ async function announceNextMaintenance() {
     return 'Tanımlı bir bakım kaydı bulunamadı.';
   }
 
-  if (next.kmRemaining <= 0) {
+  if (next.due) {
     return `${next.item.label} bakımının süresi geçti.`;
   }
 
-  return `${next.item.label} bakımına yaklaşık ${Math.round(next.kmRemaining)} kilometre kaldı.`;
+  const parts = [];
+  if (next.kmRemaining !== null) parts.push(`${Math.round(next.kmRemaining)} kilometre`);
+  if (next.daysRemaining !== null) parts.push(`${next.daysRemaining} gün`);
+  return `${next.item.label} bakımına yaklaşık ${parts.join(' veya ')} kaldı.`;
 }
 
 /**
@@ -286,6 +285,7 @@ async function announceNextMaintenance() {
  */
 async function announceDtcCodes() {
   const codes = await readDtcCodes();
+  if (codes === null) return 'Arıza kodları okunamadı, araç yanıt vermiyor.';
   await recordDtcReading(codes);
 
   if (codes.length === 0) {
@@ -304,6 +304,13 @@ async function announceDtcCodes() {
  */
 async function clearDtcCodesViaVoice() {
   return 'Arıza kodlarını silmek için Arıza Merkezi ekranından onaylamanız gerekiyor, güvenlik amacıyla bu işlem sesli komutla yapılamıyor.';
+}
+
+/** Bulunulan yolun hız sınırını okur. */
+async function announceSpeedLimit() {
+  const current = getLastPosition();
+  const limit = current ? await getSpeedLimitNear(current.latitude, current.longitude) : null;
+  return limit ? `Hız sınırı ${limit} kilometre.` : 'Bu yolun hız sınırı bilinmiyor.';
 }
 
 /**

@@ -29,7 +29,7 @@ export function renderTripSpeedChart(canvas, points) {
   if (points.length === 0) return;
 
   const startTime = points[0].recorded_at;
-  const labels = points.map((p) => Math.round((p.recorded_at - startTime) / 1000)); // saniye
+  const labels = points.map((p) => `${Math.floor((p.recorded_at - startTime) / 60000)}`); // dakika
   const speedData = points.map((p) => p.speed_kmh ?? 0);
 
   const chart = new Chart(canvas, {
@@ -51,7 +51,7 @@ export function renderTripSpeedChart(canvas, points) {
       responsive: true,
       maintainAspectRatio: false,
       scales: {
-        x: { title: { display: true, text: 'Saniye' } },
+        x: { ticks: { maxTicksLimit: 8 }, title: { display: true, text: 'Dakika' } },
         y: { title: { display: true, text: 'km/h' }, beginAtZero: true },
       },
       plugins: { legend: { display: false } },

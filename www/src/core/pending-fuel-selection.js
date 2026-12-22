@@ -9,7 +9,7 @@
  * ---------------------------------------------------------------------------
  */
 
-/** @type {{brand: string, fuelType: 'benzin'|'motorin'|'lpg'}|null} */
+/** @type {{brand: string, fuelType: 'benzin'|'motorin'|'lpg'|null}|null} */
 let pending = null;
 
 /**
@@ -26,7 +26,7 @@ export function setPendingFuelSelection(brand, fuelType) {
  * Bekleyen seçimi bir kez okuyup TÜKETİR (tekrar okununca null döner) -
  * böylece kullanıcı Yakıt ekranına başka bir yoldan tekrar girdiğinde eski
  * seçim sessizce tekrar uygulanmaz.
- * @returns {{brand: string, fuelType: 'benzin'|'motorin'|'lpg'}|null}
+ * @returns {{brand: string, fuelType: 'benzin'|'motorin'|'lpg'|null}|null}
  */
 export function consumePendingFuelSelection() {
   const value = pending;

@@ -54,3 +54,17 @@ export function setEcuStatus(status, hint = null) {
   logInfo('ecu-connection-store', `ECU durumu: ${status}${hint ? ` (${hint})` : ''}`);
   for (const listener of listeners) listener(state);
 }
+
+/** @type {Set<() => void>} */
+const retryListeners = new Set();
+
+/** Kullanıcı "Yeniden dene"ye bastı: adaptör bağlıyken araçla el sıkışma baştan yapılır (core/app-init.js). */
+export function requestEcuRetry() {
+  for (const listener of retryListeners) listener();
+}
+
+/** @param {() => void} callback */
+export function onEcuRetryRequested(callback) {
+  retryListeners.add(callback);
+  return () => retryListeners.delete(callback);
+}

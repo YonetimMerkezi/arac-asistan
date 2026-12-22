@@ -95,26 +95,27 @@ export async function importAllData(jsonText) {
 
   const db = getDb();
 
-  // Yabancı anahtar kısıtlamaları nedeniyle (trip_points -> trips) önce
-  // BAĞIMLI tabloyu, sonra ANA tabloyu temizlemek/doldurmak gerekir.
-  const orderedTables = [...TABLES].reverse();
+  // Tek işlem (transaction): yarıda bir satır bozuk çıkarsa mevcut veriler SİLİNMİŞ kalmaz, eski hâline döner.
+  await db.beginTransaction();
+  try {
+    // Yabancı anahtar nedeniyle (trip_points -> trips) önce bağımlı tablo temizlenir.
+    for (const table of [...TABLES].reverse()) await db.run(`DELETE FROM ${table}`, [], false);
 
-  for (const table of orderedTables) {
-    await db.run(`DELETE FROM ${table}`);
-  }
-
-  for (const table of TABLES) {
-    const rows = payload.tables[table] ?? [];
-    for (const row of rows) {
-      const columns = Object.keys(row);
-      if (columns.length === 0) continue;
-      const placeholders = columns.map(() => '?').join(', ');
-      const values = columns.map((col) => row[col]);
-      await db.run(
-        `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${placeholders})`,
-        values,
-      );
+    for (const table of TABLES) {
+      for (const row of payload.tables[table] ?? []) {
+        const columns = Object.keys(row).filter((c) => /^\w+$/.test(c));
+        if (columns.length === 0) continue;
+        await db.run(
+          `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`,
+          columns.map((c) => row[c]),
+          false,
+        );
+      }
     }
+    await db.commitTransaction();
+  } catch (error) {
+    await db.rollbackTransaction().catch(() => {});
+    throw error;
   }
 
   if (payload.preferences) {

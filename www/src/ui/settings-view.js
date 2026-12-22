@@ -32,6 +32,7 @@ import { refreshCorridors } from '../maps/average-speed-corridor.js';
 import { getEcuStatus, onEcuStatusChange } from '../obd/ecu-connection-store.js';
 import { openDiagnosticsLogModal } from './diagnostics-log-view.js';
 import { logWarn } from '../core/logger.js';
+import { escapeHtml } from '../core/html.js';
 import { getGooglePlacesKey, setGooglePlacesKey, hasGooglePlaces, getGoogleUsage, GOOGLE_LIMITS } from '../maps/google-places.js';
 import { getGoogleRoutesUsage, getGoogleRoutesProblem, resetGoogleRoutesProblem, GOOGLE_ROUTES_PRO_LIMIT, GOOGLE_ROUTES_BASIC_LIMIT } from '../maps/google-routes.js';
 import { getGoogleTilesUsage, getGoogleTilesProblem, resetGoogleTilesState, GOOGLE_TILES_MONTHLY_LIMIT } from '../maps/google-map-tiles.js';
@@ -344,7 +345,7 @@ function renderDeviceSection(container) {
         <div class="sda-set-row">
           <span class="sda-set-row__icon">${iconMarkup('bluetooth', { size: 22 })}</span>
           <div class="sda-set-row__text">
-            <p class="sda-set-row__title">${state.deviceName ?? state.deviceAddress}</p>
+            <p class="sda-set-row__title">${escapeHtml(state.deviceName ?? state.deviceAddress)}</p>
             <p class="sda-set-row__desc">Bağlı OBD adaptörü</p>
           </div>
         </div>
@@ -525,7 +526,7 @@ async function renderCorridorList(container) {
   listEl.innerHTML = corridors.map((c) => `
     <div class="sda-set-row" style="border-top:1px solid var(--sda-hairline);">
       <div class="sda-set-row__text">
-        <p class="sda-set-row__title">${c.name}</p>
+        <p class="sda-set-row__title">${escapeHtml(c.name)}</p>
         <p class="sda-set-row__desc">Sınır: ${c.limit_kmh} km/h</p>
       </div>
       <button type="button" data-delete-corridor="${c.id}" class="sda-btn sda-btn--danger sda-btn--sm">Sil</button>

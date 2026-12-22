@@ -135,7 +135,8 @@ async function processQueue() {
   } finally {
     speaking = false;
     task.resolve();
-    setTimeout(resumeListeningAfterSpeech, ECHO_GUARD_MS);
+    // Sırada başka cümle varsa dinleme AÇILMAZ: mikrofon uygulamanın kendi sesini komut sanıyordu.
+    setTimeout(() => { if (!isSpeaking()) resumeListeningAfterSpeech(); }, ECHO_GUARD_MS);
     processQueue();
   }
 }

@@ -10,9 +10,12 @@
  */
 
 import { buildWeeklyReport } from '../ai/weekly-report.js';
+import { maintenanceText } from '../maintenance/maintenance-status.js';
 import { predictMaintenance } from '../ai/maintenance-predictor.js';
 import { logWarn } from '../core/logger.js';
 import { iconMarkup } from './icons.js';
+import { escapeHtml } from '../core/html.js';
+import { onViewChange, navigateTo } from '../core/view-router.js';
 
 export function initAiView() {
   const container = document.querySelector('[data-view="ai"]');
@@ -21,7 +24,9 @@ export function initAiView() {
     return;
   }
 
-  render(container);
+  // Her açılışta güncel yolculuk ve bakım verisiyle yeniden hazırlanır (eskiden yalnızca uygulama açılırken bir kez).
+  onViewChange((view) => { if (view === 'ai') void render(container); });
+  container.addEventListener('click', (event) => { if (event.target.closest('[data-ai-back]')) navigateTo('trip'); });
 }
 
 async function render(container) {
@@ -52,6 +57,7 @@ async function render(container) {
             : 'Dikkat gerekli';
 
     container.innerHTML = `
+      <button type="button" data-ai-back class="sda-btn sda-btn--ghost">← Yolculuklar</button>
       <section class="sda-ai-header">
         <div>
           <span class="sda-ai-kicker">SMART DRIVE AI</span>
@@ -76,10 +82,10 @@ async function render(container) {
       </section>
 
       <section class="sda-ai-grid">
-        ${metricCard('route', 'Yolculuk', report.tripCount, 'son 7 gün')}
-        ${metricCard('distance', 'Mesafe', `${formatNumber(report.totalDistanceKm)} km`, 'toplam')}
-        ${metricCard('fuel', 'Yakıt', `${formatNumber(report.totalFuelL)} L`, 'tahmini tüketim')}
-        ${metricCard('speed', 'Ort. Tüketim', report.litersPer100Km !== null ? `${formatNumber(report.litersPer100Km)} L/100` : '—', 'gerçek kayıtlar')}
+        ${metricCard('trip', 'Yolculuk', report.tripCount, 'son 7 gün')}
+        ${metricCard('units', 'Mesafe', `${formatNumber(report.totalDistanceKm)} km`, 'toplam')}
+        ${metricCard('fuel', 'Yakıt', report.totalFuelL > 0 ? `${formatNumber(report.totalFuelL)} L` : '—', 'tahmini tüketim')}
+        ${metricCard('panel', 'Ort. Tüketim', report.litersPer100Km ? `${formatNumber(report.litersPer100Km)} L/100` : '—', 'gerçek kayıtlar')}
         ${metricCard('diagnostics', 'Arıza Kontrolü', report.dtcReadingsCount, 'okuma kaydı')}
       </section>
 
@@ -89,7 +95,7 @@ async function render(container) {
             <span class="sda-ai-kicker">ÖNGÖRÜ</span>
             <h3>Bakım Takvimi</h3>
           </div>
-          ${iconMarkup('temperature', { size: 22 })}
+          ${iconMarkup('service', { size: 22 })}
         </div>
         <div class="sda-ai-maintenance-list">
           ${renderPredictions(predictions)}
@@ -144,14 +150,14 @@ function renderPredictions(predictions) {
   return predictions.map((prediction) => {
     const km = prediction.kmRemaining;
     const days = prediction.estimatedDaysRemaining;
-    const urgency = km !== null && km <= 1000 ? 'warning' : '';
+    const urgency = prediction.due || (km !== null && km <= 1000) ? 'warning' : '';
 
     return `
       <article class="sda-ai-maintenance ${urgency}">
         <div class="sda-ai-maintenance-icon">${iconMarkup('service', { size: 21 })}</div>
         <div class="sda-ai-maintenance-main">
           <strong>${escapeHtml(prediction.item.label)}</strong>
-          <span>${km !== null ? `${formatNumber(Math.max(0, km))} km kaldı` : 'Kilometre verisi bekleniyor'}</span>
+          <span>${escapeHtml(maintenanceText(prediction))}</span>
         </div>
         <div class="sda-ai-maintenance-days">
           <strong>${days !== null ? `~${days}` : '—'}</strong>
@@ -167,15 +173,6 @@ function formatNumber(value) {
     minimumFractionDigits: 0,
     maximumFractionDigits: 1,
   });
-}
-
-function escapeHtml(value) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
 }
 
 function injectAiStyles() {

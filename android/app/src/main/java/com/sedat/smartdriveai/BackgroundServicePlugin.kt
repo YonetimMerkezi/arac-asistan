@@ -67,11 +67,9 @@ class BackgroundServicePlugin : Plugin() {
             action = SmartDriveForegroundService.ACTION_UPDATE_STATUS
             putExtra(SmartDriveForegroundService.EXTRA_STATUS_TEXT, statusText)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(intent)
-        } else {
-            context.startService(intent)
-        }
+        // Servis zaten çalışıyor: yalnızca metin güncellenir. startForegroundService arka planda Android 12+'da reddedilir
+        // ve servise 5 sn içinde startForeground çağırma zorunluluğu getirirdi (çağrılmazsa uygulama kapatılır).
+        try { context.startService(intent) } catch (e: Exception) { android.util.Log.w("BackgroundService", "Durum metni güncellenemedi", e) }
         call.resolve()
     }
 

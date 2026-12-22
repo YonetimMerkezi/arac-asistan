@@ -156,3 +156,6 @@
   .sda-nav-map-wrap { min-height: 210px; }
   .sda-nav-shortcuts button { font-size: 8px; }
 }
+
+/* Ekranın flex düzeni "hidden" özniteliğini ezmesin. */
+[data-view="navigation-drive"][hidden] { display: none !important; }

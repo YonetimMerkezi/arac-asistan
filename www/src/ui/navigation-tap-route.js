@@ -16,7 +16,8 @@
 
 import L from 'leaflet';
 import { getMultiPointRoute } from '../maps/route-service.js';
-import { startGuidance } from '../maps/turn-by-turn.js';
+import { isNavigationActive } from '../core/navigation-pip.js';
+import { startGuidance, stopGuidance } from '../maps/turn-by-turn.js';
 import { logWarn } from '../core/logger.js';
 
 /** @type {{lat: number, lon: number}[]} */
@@ -30,6 +31,9 @@ let tapRouteLine = null;
 
 /** @type {boolean} */
 let modeActive = false;
+
+/** Her değişiklikte artar: geç gelen eski rota yanıtı uygulanmaz. */
+let routeToken = 0;
 
 /**
  * "Noktayla Rota" düğmesini, haritaya dokunma dinleyicisini ve sil/temizle
@@ -51,7 +55,7 @@ export function bindTapRouteMode(container, map) {
     // haritaya dokunabilirsin" net görülsün diye (önceki sürümde bu ayrım
     // belirsizdi).
     toggleButton.style.background = modeActive ? 'var(--sda-accent)' : 'var(--sda-bg-elevated)';
-    toggleButton.style.color = modeActive ? 'white' : '';
+    toggleButton.style.color = modeActive ? '#14171C' : '';
 
     if (!modeActive) {
       clearAll(map, statusEl, controlsEl);
@@ -114,6 +118,8 @@ function undoLastWaypoint(map, statusEl, controlsEl) {
   if (waypoints.length === 0) return;
 
   waypoints.pop();
+  routeToken += 1;
+  stopGuidance();
   const lastMarker = waypointMarkers.pop();
   if (lastMarker) map.removeLayer(lastMarker);
 
@@ -138,9 +144,11 @@ function undoLastWaypoint(map, statusEl, controlsEl) {
  */
 async function drawTapRoute(map, statusEl) {
   if (statusEl) statusEl.textContent = 'Rota hesaplanıyor...';
+  const token = ++routeToken;
 
   try {
-    const route = await getMultiPointRoute(waypoints);
+    const route = await getMultiPointRoute([...waypoints]);
+    if (token !== routeToken) return; // bu arada durak eklendi/silindi ya da temizlendi
     if (!route) {
       if (statusEl) statusEl.textContent = 'Rota alınamadı - duraklar arasında yol bulunamadı olabilir.';
       return;
@@ -154,7 +162,8 @@ async function drawTapRoute(map, statusEl) {
       statusEl.textContent = `${waypoints.length} durak: ${route.distanceKm.toFixed(1)} km, ~${Math.round(route.durationMinutes)} dk. Daha fazla durak eklemek için dokunmaya devam edin.`;
     }
 
-    startGuidance(route);
+    // Navigasyon sekmesi zaten yönlendiriyorsa iki ses birbirine karışmasın.
+    if (!isNavigationActive()) startGuidance(route, { ...waypoints[waypoints.length - 1], label: 'Son durak' }, { reroute: waypoints.length === 2 });
   } catch (error) {
     logWarn('navigation-tap-route', 'Çok noktalı rota çizilemedi', error);
     if (statusEl) statusEl.textContent = 'Rota hesaplanırken bir hata oluştu.';
@@ -167,6 +176,8 @@ async function drawTapRoute(map, statusEl) {
  * @param {HTMLElement|null} controlsEl
  */
 function clearAll(map, statusEl, controlsEl) {
+  routeToken += 1;
+  stopGuidance(); // çizgi silinince sesli yönlendirme de susar
   waypointMarkers.forEach((marker) => map.removeLayer(marker));
   waypointMarkers = [];
   waypoints = [];

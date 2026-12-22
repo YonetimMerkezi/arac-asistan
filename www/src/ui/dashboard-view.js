@@ -25,12 +25,12 @@ import { registerRefreshHandler } from '../core/refresh-registry.js';
 import { renderEditModePanel } from './dashboard-edit-panel.js';
 import { iconMarkup } from './icons.js';
 import { queryPid, queryPidPair } from '../obd/elm327.js';
-import { estimateLitersPerHour, estimateLitersPer100Km } from '../fuel/instant-consumption.js';
+import { readLitersPerHour, estimateLitersPer100Km } from '../fuel/instant-consumption.js';
 import { getWidgetDefinition, GEAR_WIDGET } from '../obd/widget-registry.js';
 import { isGearFeatureOn, onGearChange } from '../core/gear-advisor.js';
 import { getState as getBluetoothState, onStateChange, tryAutoConnect, scanAndConnectElm } from '../bluetooth/bluetooth-manager.js';
-import { getEcuStatus, onEcuStatusChange } from '../obd/ecu-connection-store.js';
-import { getVehicleInfo, onVehicleInfoChange } from '../core/vehicle-info-store.js';
+import { getEcuStatus, onEcuStatusChange, requestEcuRetry } from '../obd/ecu-connection-store.js';
+import { onVehicleInfoChange } from '../core/vehicle-info-store.js';
 import { setLivePidValue } from '../core/vehicle-live-data-store.js';
 import { getUnits, onUnitsChange } from '../core/units-store.js';
 import { formatDistanceOrSpeed, formatTemperature } from '../core/unit-conversion.js';
@@ -250,7 +250,8 @@ function render() {
     const button = event.currentTarget;
     button.disabled = true;
     try {
-      const ok = getBluetoothState().status === 'connected' ? true : await tryAutoConnect();
+      if (getBluetoothState().status === 'connected') { requestEcuRetry(); return; }
+      const ok = await tryAutoConnect();
       if (!ok && getBluetoothState().status !== 'connected') await scanAndConnectElm();
     } catch (error) {
       logWarn('dashboard-view', 'Elle bağlanma başarısız', error);
@@ -545,11 +546,10 @@ function applyPidResult(pid, result) {
 async function queryCalculatedWidget(pid) {
   if (pid !== 'CALC_L100') return null;
 
-  const maf = await queryPid('10');
+  const litersPerHour = await readLitersPerHour();
   const speed = await queryPid('0D');
-  if (!maf || !speed) return null;
+  if (litersPerHour === null || !speed) return null;
 
-  const litersPerHour = estimateLitersPerHour(maf.value);
   const per100Km = estimateLitersPer100Km(litersPerHour, speed.value);
 
   // Araç dururken/rölantideyken L/100km anlamsız (sonsuza yaklaşır) - bu

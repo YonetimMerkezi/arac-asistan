@@ -50,7 +50,7 @@ export const WIDGET_REGISTRY = [
   { pid: '0F', label: 'Emme Havası', unit: '°C', min: -20, max: 80, unitKind: 'temp', defaultColorHue: 199 },
   { pid: '46', label: 'Dış Sıcaklık', unit: '°C', min: -30, max: 60, unitKind: 'temp', defaultColorHue: 199 },
   { pid: '10', label: 'Hava Kütle Akışı', unit: 'g/s', min: 0, max: 400, defaultColorHue: 199 },
-  { pid: '33', label: 'Emme Manifoldu Basıncı', unit: 'kPa', min: 0, max: 255, defaultColorHue: 291 },
+  { pid: '33', label: 'Hava (Barometrik) Basıncı', unit: 'kPa', min: 0, max: 255, defaultColorHue: 291 },
   { pid: '5C', label: 'Motor Yağ Sıcaklığı', unit: '°C', min: 0, max: 160, dangerAbove: 120, unitKind: 'temp', defaultColorHue: 4 },
   { pid: '06', label: 'Kısa Dönem Yakıt Ayarı (Bank 1)', unit: '%', min: -100, max: 100, defaultColorHue: 335 },
   { pid: '07', label: 'Uzun Dönem Yakıt Ayarı (Bank 1)', unit: '%', min: -100, max: 100, defaultColorHue: 335 },

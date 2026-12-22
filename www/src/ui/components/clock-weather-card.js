@@ -12,6 +12,8 @@
 
 import { getCurrentWeather } from '../../maps/weather-service.js';
 import { getLastPosition, onPosition } from '../../core/gps-tracker.js';
+import { getUnits } from '../../core/units-store.js';
+import { formatTemperature } from '../../core/unit-conversion.js';
 import { logWarn } from '../../core/logger.js';
 
 /** @type {number} Saat gösterimini güncelleme aralığı (ms). */
@@ -111,8 +113,9 @@ async function refreshWeather(container, lat, lon, force = false) {
       weatherEl.innerHTML = '<p class="sda-card__label">Hava durumu alınamadı</p>';
       return;
     }
+    const temp = formatTemperature(weather.temperatureC, getUnits().temperature);
     weatherEl.innerHTML = `
-      <p style="font-size:1.6rem; margin:0;">${weather.icon} ${Math.round(weather.temperatureC)}°C</p>
+      <p style="font-size:1.6rem; margin:0;">${weather.icon} ${Math.round(temp.value)}${temp.unit}</p>
       <p class="sda-card__label" style="margin:2px 0 0 0;">${weather.label}</p>
     `;
   } catch (error) {

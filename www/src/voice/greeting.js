@@ -64,7 +64,7 @@ export async function speakConnectionGreeting(ownerName, values) {
   if (fields.has('success')) parts.push('Araç bağlantısı başarılı.');
   if (fields.has('coolant') && coolant) parts.push(`Motor sıcaklığı ${Math.round(coolant.value)} derece.`);
   if (fields.has('outside') && outside) parts.push(`Dış hava sıcaklığı ${Math.round(outside.value)} derece.`);
-  if (fields.has('voltage') && voltage) parts.push(`Akü voltajı ${voltage.value.toFixed(1)} volt.`);
+  if (fields.has('voltage') && voltage) parts.push(`Akü voltajı ${voltage.value.toFixed(1).replace('.', ',')} volt.`);
   if (fields.has('fuel') && fuel) parts.push(`Yakıt seviyeniz yüzde ${Math.round(fuel.value)}.`);
   if (fields.has('closing')) {
     parts.push('Sürüş kaydı başlatılıyor.');

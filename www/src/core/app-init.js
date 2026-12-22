@@ -11,9 +11,10 @@ import { initUnitsStore } from './units-store.js';
 import { initTts } from '../voice/tts.js';
 import { initDashboardConfigStore } from './dashboard-config-store.js';
 import { logError, logInfo, logWarn } from './logger.js';
+import { escapeHtml } from './html.js';
 import { initBluetoothManager, tryAutoConnect, getState as getBluetoothState, onStateChange as onBluetoothStateChange } from '../bluetooth/bluetooth-manager.js';
 import { attachElm327Transport, detachElm327Transport, runInitSequence, discoverSupportedPids, readVin, readFuelType, readProtocolNumber, resetAdapterCapabilities } from '../obd/elm327.js';
-import { setEcuStatus, getEcuStatus, onEcuStatusChange } from '../obd/ecu-connection-store.js';
+import { setEcuStatus, getEcuStatus, onEcuStatusChange, onEcuRetryRequested } from '../obd/ecu-connection-store.js';
 import { setVehicleInfo, getVehicleInfo } from './vehicle-info-store.js';
 import { initDashboardView } from '../ui/dashboard-view.js';
 import { readGreetingValues, speakConnectionGreeting } from '../voice/greeting.js';
@@ -78,55 +79,60 @@ window.addEventListener('unhandledrejection', (event) => {
   showNonFatalErrorBanner(event.reason);
 });
 
+/** Açılışın tek adımı: hata verirse günlüğe yazılır, uygulamanın kalanı açılmaya devam eder. */
+async function step(name, run) {
+  try {
+    await run();
+  } catch (error) {
+    logError('app-init', `Açılış adımı başarısız: ${name}`, error);
+  }
+}
+
 async function bootstrap() {
   try {
-    await initThemeManager();
-    initBackButtonHandler();
+    await step('tema', initThemeManager);
+    await step('geri tuşu', initBackButtonHandler);
     void initKeepAwake();
-    await initOwnerName();
-    await initGreetingPreferences();
-    await initVehicleMarkerPreference();
+    await step('isim', initOwnerName);
+    await step('karşılama tercihleri', initGreetingPreferences);
+    await step('araç işaretçisi', initVehicleMarkerPreference);
     void requestAllPermissionsUpfront();
     initViewRouter('dashboard');
     mountNavIcons();
-    await initUnitsStore();
-    await initTts();
-    await initDashboardConfigStore();
-    await initGearAdvisor();
-    await initFavoriteBrandsStore();
-    await initStationBrandStore();
-    await initDatabase();
-    await initFavoritesStore();
-    await initBluetoothManager();
-    initGpsTracker();
-    initFuelStationCache();
+    await step('birimler', initUnitsStore);
+    await step('ses', initTts);
+    await step('panel düzeni', initDashboardConfigStore);
+    await step('vites', initGearAdvisor);
+    await step('favori markalar', initFavoriteBrandsStore);
+    await step('istasyon düzenlemeleri', initStationBrandStore);
+    await step('veritabanı', initDatabase);
+    await step('favori konumlar', initFavoritesStore);
+    await step('bluetooth', initBluetoothManager);
+    await step('konum', initGpsTracker);
+    await step('istasyon önbelleği', initFuelStationCache);
     bindConnectionStatusDot();
     bindConnectionStatusToast();
-    initDashboardView();
-    initTripRecorder();
-    initTripView();
-    initNavigationView();
-    initNavigationDriveView();
-    initFuelView();
-    initDiagnosticsView();
-    initAiView();
-    initSettingsView();
+    await step('panel', initDashboardView);
+    await step('yolculuk kaydı', initTripRecorder);
+    await step('yolculuk ekranı', initTripView);
+    await step('harita', initNavigationView);
+    void step('navigasyon', initNavigationDriveView);
+    await step('yakıt ve bakım', initFuelView);
+    await step('arıza merkezi', initDiagnosticsView);
+    await step('analiz', initAiView);
+    await step('ayarlar', initSettingsView);
     startUpdateAutoCheck();
-
-    // Firebase, veritabanı hazır olduktan sonra başlatılır. Başarısızlık
-    // uygulamanın yerel/offline çalışma akışını engellemez.
-    const firebaseResult = await initFirebaseService();
-    initFirebaseSettingsPanel();
-    if (firebaseResult.enabled) {
-      logInfo('app-init', 'Firebase anonim oturum hazır', { uid: firebaseResult.user?.uid });
-    } else {
-      logInfo('app-init', 'Firebase kullanılamıyor; yerel çalışma devam ediyor.');
-    }
-
-    initSpeedCameraService();
-    await initAverageSpeedCorridor();
+    await step('radar', initSpeedCameraService);
+    await step('koridorlar', initAverageSpeedCorridor);
     // Bakım hatırlatması da bir sesli karşılamadır: ECU doğrulanınca okunur (bkz. completeVerifiedConnection).
     void initBackgroundService();
+
+    // Bulut internet bekler: araca bağlanmayı geciktirmesin diye beklenmez.
+    void step('bulut', async () => {
+      const result = await initFirebaseService();
+      initFirebaseSettingsPanel();
+      logInfo('app-init', result.enabled ? 'Firebase anonim oturum hazır' : 'Firebase kullanılamıyor; yerel çalışma devam ediyor.');
+    });
 
     onBluetoothStateChange((state) => {
       if (state.status === 'connected' && !elm327InitializedForThisConnection) {
@@ -146,6 +152,14 @@ async function bootstrap() {
           }, DISCONNECT_ANNOUNCE_DELAY_MS);
         }
       }
+    });
+
+    onEcuRetryRequested(() => {
+      const bt = getBluetoothState();
+      if (bt.status !== 'connected' || getEcuStatus().status === 'handshaking') return;
+      elm327InitializedForThisConnection = true;
+      connectionGeneration += 1;
+      void initializeElm327AndVoice(connectionGeneration, bt.deviceAddress, bt.deviceName);
     });
 
     bindEcuRecovery();
@@ -295,7 +309,10 @@ function bindConnectionStatusDot() {
 }
 
 function bindConnectionStatusToast() {
+  let lastStatus = null;
   onBluetoothStateChange((state) => {
+    if (state.status === lastStatus) return; // yalnızca sinyal kalitesi değişti: aynı bildirim tekrarlanmasın
+    lastStatus = state.status;
     const existing = document.querySelector('[data-connection-toast]');
     if (existing) existing.remove();
     if (state.status === 'disconnected') return;
@@ -332,10 +349,6 @@ function renderFatalError(error) {
   if (!root) return;
   const details = error instanceof Error ? `${error.name}: ${error.message}\n${error.stack ?? ''}` : String(error ?? 'Bilinmeyen hata');
   root.innerHTML = `<div class="sda-empty-state" role="alert"><p class="sda-empty-state__title">Uygulama başlatılamadı</p><p>Lütfen uygulamayı yeniden başlatın. Aşağıdaki teknik detayı geliştiriciyle paylaşabilirsiniz.</p><pre style="white-space:pre-wrap;text-align:left;font-size:.75rem;color:var(--sda-danger);background:var(--sda-bg-elevated);padding:12px;border-radius:8px;margin-top:12px;overflow-x:auto;">${escapeHtml(details)}</pre></div>`;
-}
-
-function escapeHtml(text) {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bootstrap);

@@ -44,9 +44,9 @@ export async function saveAndShareReport(blob, fileName) {
       directory: Directory.Cache,
     });
 
-    await Share.share({
-      title: fileName,
-      url: writeResult.uri,
+    // Kullanıcının paylaşım penceresini kapatması hata değildir.
+    await Share.share({ title: fileName, url: writeResult.uri }).catch((error) => {
+      if (!/cancel/i.test(String(error?.message ?? error))) throw error;
     });
 
     logInfo('file-export', `Rapor kaydedildi ve paylaşıldı: ${fileName}`);

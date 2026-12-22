@@ -100,6 +100,20 @@ export async function deleteTrip(tripId) {
 }
 
 /**
+ * Sürüş sırasında uygulama kapatılmışsa (telefon kapandı, Android süreci sonlandırdı) yarım kalan yolculuğu son
+ * GPS noktasının zamanıyla tamamlar; böylece kayıt silinmez.
+ * @param {number} minKm - Bundan kısa yarım kayıtlar yolculuk sayılmaz.
+ */
+export async function recoverUnfinishedTrips(minKm) {
+  const db = getDb();
+  await db.run(
+    `UPDATE trips SET end_time = (SELECT MAX(recorded_at) FROM trip_points WHERE trip_id = trips.id)
+     WHERE end_time IS NULL AND COALESCE(distance_km, 0) >= ?`,
+    [minKm],
+  );
+}
+
+/**
  * Önceki sürümlerden kalmış 0 km ve tamamlanmamış yolculukları temizler.
  * Yeni kayıt modeli hareket gerçekleşmeden trips satırı oluşturmadığı için
  * bu kayıtlar artık normal akışta yeniden oluşmaz.

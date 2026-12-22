@@ -74,6 +74,19 @@ export async function getCurrentWeather(lat, lon, force = false) {
     return cache.data;
   }
 
+  // Alınamadıysa her konumda (saniyede bir) yeniden istenmez; bir dakika beklenir.
+  if (!force && Date.now() < retryAt) return cache?.data ?? null;
+  if (pending) return pending;
+  pending = fetchWeather(lat, lon, cacheKey).finally(() => { pending = null; });
+  return pending;
+}
+
+/** @type {number} */
+let retryAt = 0;
+/** @type {Promise<CurrentWeather|null>|null} */
+let pending = null;
+
+async function fetchWeather(lat, lon, cacheKey) {
   try {
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current_weather=true`;
     const response = await fetch(url);
@@ -92,6 +105,7 @@ export async function getCurrentWeather(lat, lon, force = false) {
     cache = { key: cacheKey, fetchedAt: Date.now(), data };
     return data;
   } catch (error) {
+    retryAt = Date.now() + 60000;
     logWarn('weather-service', 'Hava durumu alınamadı', error);
     return cache?.data ?? null;
   }

@@ -155,7 +155,7 @@ export const PID_DEFINITIONS = {
     decode: ([a, b]) => a * 256 + b,
   },
   '33': {
-    name: 'Basınç (Emme Manifoldu)',
+    name: 'Hava (Barometrik) Basıncı',
     unit: 'kPa',
     expectedBytes: 1,
     decode: ([a]) => a,

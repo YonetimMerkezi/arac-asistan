@@ -15,6 +15,7 @@
  * ---------------------------------------------------------------------------
  */
 
+import { escapeHtml } from '../core/html.js';
 import { getLogs, subscribeToLogs, clearLogs } from '../core/logger.js';
 import { openModal } from './components/modal.js';
 
@@ -111,12 +112,4 @@ function formatEntryAsText(entry) {
   const time = new Date(entry.timestamp).toLocaleTimeString('tr-TR');
   const metaText = entry.meta ? ` ${JSON.stringify(entry.meta)}` : '';
   return `${time} [${entry.level}] [${entry.scope}] ${entry.message}${metaText}`;
-}
-
-/**
- * @param {string} text
- * @returns {string}
- */
-function escapeHtml(text) {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }

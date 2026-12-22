@@ -10,6 +10,7 @@
  */
 
 import { jsPDF } from 'jspdf';
+import { useTurkishFont } from '../core/pdf-font.js';
 // KRİTİK DÜZELTME: `import autoTable from 'jspdf-autotable'` (varsayılan
 // import) + `autoTable(doc, {...})` (fonksiyonel API) esbuild ile paketlenince
 // "TypeError: ...default is not a function" ile çöküyordu - bu paketin CJS
@@ -26,6 +27,7 @@ import 'jspdf-autotable';
  */
 export function generateTripPdfReport(trip) {
   const doc = new jsPDF();
+  const font = useTurkishFont(doc);
 
   doc.setFontSize(16);
   doc.text('Smart Drive AI - Yolculuk Raporu', 14, 18);
@@ -44,10 +46,11 @@ export function generateTripPdfReport(trip) {
       ['Mesafe', `${trip.distance_km.toFixed(2)} km`],
       ['Ortalama Hız', `${trip.avg_speed_kmh.toFixed(1)} km/h`],
       ['Maksimum Hız', `${trip.max_speed_kmh.toFixed(1)} km/h`],
-      ['Tahmini Yakıt Tüketimi', `${trip.fuel_used_l.toFixed(2)} litre`],
+      ['Tahmini Yakıt Tüketimi', trip.fuel_used_l > 0 ? `${trip.fuel_used_l.toFixed(2)} litre` : 'Ölçülemedi'],
       ['Yakıt Maliyeti', trip.fuel_cost ? `${trip.fuel_cost.toFixed(2)} ₺` : 'Girilmedi'],
     ],
     theme: 'striped',
+    styles: { font },
     headStyles: { fillColor: [255, 138, 61] },
   });
 

@@ -16,11 +16,23 @@
  * ---------------------------------------------------------------------------
  */
 
-/** @type {number} Benzin için varsayılan stokiyometrik hava/yakıt oranı (kütlece). */
-const STOICHIOMETRIC_AFR = 14.7;
+import { getVehicleInfo } from '../core/vehicle-info-store.js';
+import { queryPid } from '../obd/elm327.js';
 
-/** @type {number} Benzin yoğunluğu (g/L), yakıt tipi bilinmiyorsa varsayılan. */
-const FUEL_DENSITY_G_PER_L = 750;
+/** Yakıta göre stokiyometrik hava/yakıt oranı (kütlece) ve yoğunluk (g/L). */
+const FUELS = {
+  petrol: { afr: 14.7, density: 750 },
+  lpg: { afr: 15.6, density: 540 },
+  diesel: { afr: 14.5, density: 835 },
+};
+
+/** Aracın bildirdiği yakıt tipine (PID 51) uyan sabitler; bilinmiyorsa benzin. */
+function currentFuel() {
+  const type = getVehicleInfo().fuelType ?? '';
+  if (/dizel/i.test(type)) return FUELS.diesel;
+  if (/lpg|propan/i.test(type)) return FUELS.lpg;
+  return FUELS.petrol;
+}
 
 /**
  * MAF değerinden (g/s) saatlik yakıt tüketimini (L/h) hesaplar.
@@ -28,7 +40,24 @@ const FUEL_DENSITY_G_PER_L = 750;
  * @returns {number}
  */
 export function estimateLitersPerHour(mafGramsPerSecond) {
-  return (mafGramsPerSecond * 3600) / (STOICHIOMETRIC_AFR * FUEL_DENSITY_G_PER_L);
+  const { afr, density } = currentFuel();
+  return (mafGramsPerSecond * 3600) / (afr * density);
+}
+
+/**
+ * Anlık yakıt akışı (L/h). Araç gerçek yakıt akışını (PID 5E) bildiriyorsa o, yoksa hava akışından (PID 10)
+ * tahmin kullanılır. İkisi de yoksa null.
+ * @returns {Promise<number|null>}
+ */
+export async function readLitersPerHour() {
+  const { supportedPids } = getVehicleInfo();
+  if (supportedPids.includes('5E')) {
+    const rate = await queryPid('5E');
+    if (rate) return rate.value;
+  }
+  if (supportedPids.length > 0 && !supportedPids.includes('10')) return null;
+  const maf = await queryPid('10');
+  return maf ? estimateLitersPerHour(maf.value) : null;
 }
 
 /**

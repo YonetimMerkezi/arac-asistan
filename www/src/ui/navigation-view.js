@@ -10,7 +10,7 @@
 import L from 'leaflet';
 import { onPosition, getLastPosition, ensureGpsTracking } from '../core/gps-tracker.js';
 import { onViewChange } from '../core/view-router.js';
-import { findNearbyPoi, findNearbyPlaces } from '../maps/poi-search.js';
+import { findNearbyPlaces } from '../maps/poi-search.js';
 import { reverseGeocodeIlIlce } from '../maps/reverse-geocode.js';
 import { getFuelPrices } from '../maps/fuel-price-service.js';
 import { bindFullscreenToggle, bindSatelliteToggle, renderVehicleMarker } from './navigation-map-overlay.js';
@@ -26,6 +26,7 @@ import {
 import { renderFuelPanel, clearFuelPanel, requestFuelFit } from './navigation-fuel-panel.js';
 import { mountGpsDetailCard } from './components/gps-detail-card.js';
 import { iconMarkup } from './icons.js';
+import { escapeHtml } from '../core/html.js';
 import { logWarn } from '../core/logger.js';
 
 const DEFAULT_CENTER = [39.0, 35.0];
@@ -286,7 +287,7 @@ function renderPoiMarkersAndList(results, listEl, statusEl, category) {
       html: `<div style="width:16px;height:16px;border-radius:50%;background:${visual.color};border:2px solid white;"></div>`,
       iconSize: [16, 16],
     }),
-  }).bindPopup(`${poi.name} (${poi.distanceKm.toFixed(1)} km)`).addTo(map));
+  }).bindPopup(`${escapeHtml(poi.name)} (${poi.distanceKm.toFixed(1)} km)`).addTo(map));
 
   renderPoiList(listEl, results.slice(0, 15));
   if (results.length > 0) {
@@ -312,7 +313,7 @@ function renderPoiList(listEl, results) {
 
   listEl.innerHTML = results.map((poi, index) => `
     <button type="button" data-poi-row="${index}" class="sda-card" style="display:flex; justify-content:space-between; align-items:center; width:100%; text-align:left; margin-bottom:6px; border:none;">
-      <span><span class="sda-card__value" style="font-size:0.95rem;">${poi.name}</span></span>
+      <span><span class="sda-card__value" style="font-size:0.95rem;">${escapeHtml(poi.name)}</span></span>
       <span class="sda-card__label">${poi.distanceKm.toFixed(1)} km</span>
     </button>
   `).join('');

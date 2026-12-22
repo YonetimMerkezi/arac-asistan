@@ -20,6 +20,9 @@ import { logWarn } from '../core/logger.js';
 /** @type {string[]} Ekranda gösterilen en son okunan kodlar. */
 let currentCodes = [];
 
+/** Bu oturumda en az bir başarılı okuma yapıldı mı. */
+let hasRead = false;
+
 /** @type {number} En son okumanın zamanı. */
 let currentReadAt = Date.now();
 
@@ -72,7 +75,12 @@ async function handleRead(container) {
   if (listEl) listEl.innerHTML = '<p class="sda-card__label">Okunuyor...</p>';
 
   const codes = await readDtcCodes();
+  if (codes === null) {
+    if (listEl) listEl.innerHTML = '<p class="sda-card__label">Kodlar okunamadı: araç yanıt vermedi. Kontağı açıp tekrar deneyin.</p>';
+    return;
+  }
   currentCodes = codes;
+  hasRead = true;
   currentReadAt = Date.now();
 
   await recordDtcReading(codes);
@@ -84,7 +92,11 @@ async function handleRead(container) {
  * @param {HTMLElement} container
  */
 async function handleClear(container) {
-  if (getBluetoothState().status !== 'connected') return;
+  if (getBluetoothState().status !== 'connected') {
+    const el = container.querySelector('[data-codes-list]');
+    if (el) el.innerHTML = '<p class="sda-card__label">Araca bağlı değilsiniz.</p>';
+    return;
+  }
 
   const confirmed = window.confirm(
     'Arıza kodları silinecek. Bu işlem arıza lambasını söndürür ama altta yatan sorunu ÇÖZMEZ. Emin misiniz?',
@@ -111,7 +123,7 @@ function renderCodesList(container) {
   if (!listEl) return;
 
   if (currentCodes.length === 0) {
-    listEl.innerHTML = '<p class="sda-card__label">Kod okunmadı veya araçta kayıtlı arıza yok.</p>';
+    listEl.innerHTML = `<p class="sda-card__label">${hasRead ? 'Okundu: araçta kayıtlı arıza kodu yok.' : 'Henüz okuma yapılmadı.'}</p>`;
     return;
   }
 
@@ -139,7 +151,7 @@ function renderCodesList(container) {
 
   listEl.querySelector('[data-export-pdf]')?.addEventListener('click', async () => {
     const blob = generateDtcPdfReport(currentCodes, currentReadAt);
-    await saveAndShareReport(blob, `ariza-kodlari-${currentReadAt}.pdf`);
+    if (!await saveAndShareReport(blob, `ariza-kodlari-${currentReadAt}.pdf`)) window.alert('Rapor paylaşılamadı.');
   });
 }
 

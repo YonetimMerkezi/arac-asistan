@@ -29,6 +29,10 @@ const RECONNECT_BASE_DELAY_MS = 400;
 /** @type {number} Üstel geri çekilmenin tavan değeri (ms). */
 const RECONNECT_MAX_DELAY_MS = 3000;
 
+/** Bu kadar art arda başarısız denemeden sonra (araç park hâlinde) denemeler seyrekleşir: pil boşa gitmesin. */
+const RECONNECT_SLOW_AFTER = 20;
+const RECONNECT_SLOW_DELAY_MS = 20000;
+
 /** @type {number} Bir bağlanma girişiminin (native tarafta 3 deneme dahil) azami süresi (ms). */
 const CONNECT_TIMEOUT_MS = 50000;
 
@@ -330,11 +334,8 @@ function handleConnectionChange(event) {
   if (connectInFlight) return;
 
   const wasConnected = state.status === 'connected' || state.status === 'reconnecting';
-  setState({ status: 'disconnected', quality: 'none' });
-
-  if (wasConnected && state.deviceAddress && !userDisconnected) {
-    scheduleReconnect();
-  }
+  if (wasConnected && state.deviceAddress && !userDisconnected) scheduleReconnect();
+  else setState({ status: 'disconnected', quality: 'none' });
 }
 
 /**
@@ -407,12 +408,11 @@ function scheduleReconnect(forcedDelayMs) {
     reconnectTimer = null;
   }
 
-  const delay = forcedDelayMs ?? Math.min(
-    RECONNECT_BASE_DELAY_MS * 2 ** reconnectAttempt,
-    RECONNECT_MAX_DELAY_MS,
-  );
+  const delay = forcedDelayMs ?? (reconnectAttempt >= RECONNECT_SLOW_AFTER
+    ? RECONNECT_SLOW_DELAY_MS
+    : Math.min(RECONNECT_BASE_DELAY_MS * 2 ** reconnectAttempt, RECONNECT_MAX_DELAY_MS));
   reconnectAttempt += 1;
-  setState({ status: 'reconnecting' });
+  setState({ status: 'reconnecting', quality: 'none' });
   logWarn('bluetooth-manager', `Yeniden bağlanma denenecek (#${reconnectAttempt}), ${delay}ms sonra`);
 
   reconnectTimer = setTimeout(async () => {

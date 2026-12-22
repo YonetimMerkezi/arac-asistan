@@ -678,12 +678,12 @@ function renderModalPriceList(listEl, prices, highlightBrand) {
 
 /**
  * "Yakıt Al" akışını başlatır: bir sonraki Yakıt ekranı açılışında bu
- * markanın (varsayılan Benzin) fiyatının otomatik dolması için bekleyen
+ * markanın (son kullanılan yakıt türündeki) fiyatının otomatik dolması için bekleyen
  * seçimi kaydeder ve ekranı değiştirir.
  * @param {string} brand
  */
 function startRefuel(brand) {
-  setPendingFuelSelection(brand, 'benzin');
+  setPendingFuelSelection(brand, null);
   navigateTo('fuel');
 }
 

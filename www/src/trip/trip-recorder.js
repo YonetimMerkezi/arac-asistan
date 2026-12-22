@@ -10,8 +10,8 @@
 
 import { onStateChange as onBluetoothStateChange } from '../bluetooth/bluetooth-manager.js';
 import { onPosition } from '../core/gps-tracker.js';
-import { queryPid } from '../obd/elm327.js';
-import { createTrip, updateTripSummary, addTripPoint, deleteInvalidTrips } from '../data/trip-repository.js';
+import { readLitersPerHour } from '../fuel/instant-consumption.js';
+import { createTrip, updateTripSummary, addTripPoint, deleteInvalidTrips, recoverUnfinishedTrips } from '../data/trip-repository.js';
 import { haversineDistanceKm } from './geo-utils.js';
 import { logError, logInfo, logWarn } from '../core/logger.js';
 
@@ -19,8 +19,14 @@ const MIN_POINT_INTERVAL_MS = 4000;
 const FUEL_SAMPLE_INTERVAL_MS = 3000;
 /** 50 metrenin altındaki oturumlar yolculuk sayılmaz. */
 const MIN_SAVE_DISTANCE_KM = 0.05;
-const STOICHIOMETRIC_AFR = 14.7;
-const FUEL_DENSITY_G_PER_L = 750;
+/** Adaptör bu süre içinde geri bağlanırsa AYNI yolculuk sürer (sürüşteki kısa kopmalar kaydı bölmesin). */
+const RESUME_WINDOW_MS = 5 * 60 * 1000;
+/** Özet bu aralıkla veritabanına yazılır: uygulama aniden kapanırsa yolculuk kaybolmasın. */
+const CHECKPOINT_MS = 30000;
+/** Bundan küçük yer değişimleri GPS oynamasıdır, mesafeye eklenmez (km). */
+const MIN_STEP_KM = 0.008;
+/** İki nokta arası bu hızdan fazlasını gerektiren sıçramalar mesafeye eklenmez (km/s). */
+const MAX_PLAUSIBLE_KMH = 220;
 
 /**
  * @typedef {Object} ActiveTripState
@@ -29,31 +35,35 @@ const FUEL_DENSITY_G_PER_L = 750;
  * @property {number} distanceKm
  * @property {number} maxSpeedKmh
  * @property {number} fuelUsedLiters
- * @property {{lat: number, lng: number, at: number}|null} lastPoint
+ * @property {{lat: number, lng: number, at: number}|null} anchor - Mesafenin en son sayıldığı nokta.
+ * @property {number} lastPointAt - Son saklanan GPS noktasının zamanı.
+ * @property {{at: number, distanceKm: number, maxSpeedKmh: number}|null} gap - Bağlantı koptuğu andaki durum.
  * @property {{lat:number,lng:number,speedKmh:number,at:number}[]} pendingPoints
  * @property {Promise<number>|null} persistencePromise
  */
 
 /** @type {ActiveTripState|null} */
 let active = null;
-let startInProgress = false;
 let unsubscribePosition = null;
 let fuelSampleInterval = null;
+let gapTimer = null;
+let checkpointTimer = null;
 let unsubscribeBluetooth = null;
 
 export function initTripRecorder() {
   if (unsubscribeBluetooth) return;
 
-  // Önceki sürümlerden kalan 0 km / yarım kayıtları tek seferde temizle.
-  void deleteInvalidTrips().catch((error) => {
+  // Yarım kalmış yolculukları tamamla, 0 km'lik kayıtları temizle.
+  void recoverUnfinishedTrips(MIN_SAVE_DISTANCE_KM).then(deleteInvalidTrips).catch((error) => {
     logWarn('trip-recorder', 'Eski geçersiz yolculuklar temizlenemedi', error);
   });
 
   unsubscribeBluetooth = onBluetoothStateChange((state) => {
-    if (state.status === 'connected' && !active && !startInProgress) {
-      startTrip();
-    } else if (state.status !== 'connected' && active) {
-      void stopTrip();
+    if (state.status === 'connected') {
+      if (!active) startTrip();
+      else if (active.gap) resumeTrip();
+    } else if (active && !active.gap) {
+      pauseTrip();
     }
   });
 
@@ -81,25 +91,75 @@ export function disposeTripRecorder() {
  * SQLite satırı burada oluşturulmaz.
  */
 function startTrip() {
-  startInProgress = true;
-  try {
-    active = {
-      tripId: null,
-      startedAt: Date.now(),
-      distanceKm: 0,
-      maxSpeedKmh: 0,
-      fuelUsedLiters: 0,
-      lastPoint: null,
-      pendingPoints: [],
-      persistencePromise: null,
-    };
+  active = {
+    tripId: null,
+    startedAt: Date.now(),
+    distanceKm: 0,
+    maxSpeedKmh: 0,
+    fuelUsedLiters: 0,
+    anchor: null,
+    lastPointAt: 0,
+    gap: null,
+    pendingPoints: [],
+    persistencePromise: null,
+  };
 
-    unsubscribePosition = onPosition(handleTripPosition);
-    startFuelSampling();
-    logInfo('trip-recorder', 'Aday yolculuk başladı; 50 m hareket bekleniyor.');
-  } finally {
-    startInProgress = false;
+  unsubscribePosition = onPosition(handleTripPosition);
+  startFuelSampling();
+  checkpointTimer = setInterval(checkpoint, CHECKPOINT_MS);
+  logInfo('trip-recorder', 'Aday yolculuk başladı; 50 m hareket bekleniyor.');
+}
+
+/** Bağlantı koptu: kısa bir kopma olabilir. Konumlar bellekte bekletilir; geri gelmezse yolculuk kopma anında biter. */
+function pauseTrip() {
+  active.gap = { at: Date.now(), distanceKm: active.distanceKm, maxSpeedKmh: active.maxSpeedKmh };
+  stopFuelSampling();
+  clearTimeout(gapTimer);
+  gapTimer = setTimeout(() => void stopTrip(), RESUME_WINDOW_MS);
+}
+
+function resumeTrip() {
+  clearTimeout(gapTimer);
+  // Zamanlayıcı uyku yüzünden gecikmiş olabilir: süre dolduysa bu yeni bir yolculuktur.
+  if (Date.now() - active.gap.at > RESUME_WINDOW_MS) {
+    void stopTrip();
+    startTrip();
+    return;
   }
+  active.gap = null;
+  startFuelSampling();
+  void flushPendingPoints(active);
+  logInfo('trip-recorder', 'Bağlantı geri geldi; yolculuk kaldığı yerden sürüyor.');
+}
+
+/** Bellekte bekleyen GPS noktalarını yolculuğa yazar. */
+async function flushPendingPoints(state) {
+  if (state.tripId == null) return;
+  for (const point of state.pendingPoints.splice(0)) {
+    try {
+      await addTripPoint(state.tripId, point.lat, point.lng, point.speedKmh, point.at);
+    } catch (error) {
+      logWarn('trip-recorder', 'Bekleyen GPS noktası kaydedilemedi', error);
+    }
+  }
+}
+
+function summaryOf(state, endedAt) {
+  const durationS = Math.max(0, Math.round((endedAt - state.startedAt) / 1000));
+  return {
+    distance_km: round2(state.distanceKm),
+    avg_speed_kmh: durationS > 0 ? round2(state.distanceKm / (durationS / 3600)) : 0,
+    max_speed_kmh: round2(state.maxSpeedKmh),
+    fuel_used_l: round2(state.fuelUsedLiters),
+    duration_s: durationS,
+  };
+}
+
+function checkpoint() {
+  if (!active || active.tripId == null || active.gap) return;
+  updateTripSummary(active.tripId, summaryOf(active, Date.now())).catch((error) => {
+    logWarn('trip-recorder', 'Ara kayıt yazılamadı', error);
+  });
 }
 
 async function ensureTripPersisted(state) {
@@ -111,14 +171,7 @@ async function ensureTripPersisted(state) {
     const tripId = await createTrip(state.startedAt);
     state.tripId = tripId;
 
-    const buffered = state.pendingPoints.splice(0);
-    for (const point of buffered) {
-      try {
-        await addTripPoint(tripId, point.lat, point.lng, point.speedKmh, point.at);
-      } catch (error) {
-        logWarn('trip-recorder', 'Bekleyen GPS noktası kaydedilemedi', error);
-      }
-    }
+    await flushPendingPoints(state);
 
     logInfo('trip-recorder', `Gerçek yolculuk kaydı açıldı (id: ${tripId}, ${round2(state.distanceKm)} km)`);
     return tripId;
@@ -135,6 +188,15 @@ async function stopTrip() {
   if (!active) return;
   const finished = active;
   active = null;
+  clearTimeout(gapTimer);
+  clearInterval(checkpointTimer);
+  const endedAt = finished.gap?.at ?? Date.now();
+  if (finished.gap) {
+    // Araç durdu, telefon belki yürüyerek taşındı: kopmadan sonrası yolculuğa sayılmaz.
+    finished.distanceKm = finished.gap.distanceKm;
+    finished.maxSpeedKmh = finished.gap.maxSpeedKmh;
+    finished.pendingPoints = finished.pendingPoints.filter((p) => p.at <= endedAt);
+  }
 
   unsubscribePosition?.();
   unsubscribePosition = null;
@@ -149,19 +211,8 @@ async function stopTrip() {
   const tripId = await ensureTripPersisted(finished);
   if (tripId < 0) return;
 
-  const durationS = Math.round((Date.now() - finished.startedAt) / 1000);
-  const durationHours = durationS / 3600;
-  const avgSpeedKmh = durationHours > 0 ? finished.distanceKm / durationHours : 0;
-
   try {
-    await updateTripSummary(tripId, {
-      end_time: Date.now(),
-      distance_km: round2(finished.distanceKm),
-      avg_speed_kmh: round2(avgSpeedKmh),
-      max_speed_kmh: round2(finished.maxSpeedKmh),
-      fuel_used_l: round2(finished.fuelUsedLiters),
-      duration_s: durationS,
-    });
+    await updateTripSummary(tripId, { end_time: endedAt, ...summaryOf(finished, endedAt) });
     logInfo('trip-recorder', `Yolculuk bitti (id: ${tripId}, ${round2(finished.distanceKm)} km)`);
   } catch (error) {
     logError('trip-recorder', 'Yolculuk özeti kaydedilemedi', error);
@@ -173,49 +224,60 @@ function handleTripPosition(position) {
   const state = active;
   const { latitude, longitude, speedKmh } = position;
   const now = position.timestamp;
-
-  if (state.lastPoint) {
-    const segmentKm = haversineDistanceKm(
-      state.lastPoint.lat, state.lastPoint.lng, latitude, longitude,
-    );
-    if (segmentKm < 1) state.distanceKm += segmentKm;
-  }
-
+  addDistance(state, position, now);
   state.maxSpeedKmh = Math.max(state.maxSpeedKmh, speedKmh || 0);
 
-  const shouldPersistPoint = !state.lastPoint || now - state.lastPoint.at >= MIN_POINT_INTERVAL_MS;
-  state.lastPoint = { lat: latitude, lng: longitude, at: now };
-
-  if (shouldPersistPoint) {
+  if (now - state.lastPointAt >= MIN_POINT_INTERVAL_MS) {
+    state.lastPointAt = now;
     const point = { lat: latitude, lng: longitude, speedKmh: speedKmh || 0, at: now };
-    if (state.tripId != null) {
+    if (state.tripId != null && !state.gap) {
       addTripPoint(state.tripId, point.lat, point.lng, point.speedKmh, point.at).catch((error) => {
         logWarn('trip-recorder', 'GPS noktası kaydedilemedi', error);
       });
     } else {
-      // Sadece hareket doğrulanana kadarki birkaç noktayı bellekte tut.
+      // Hareket doğrulanana (ya da kopan bağlantı geri gelene) kadar bellekte bekler.
       state.pendingPoints.push(point);
-      if (state.pendingPoints.length > 30) state.pendingPoints.shift();
+      if (state.pendingPoints.length > (state.tripId == null ? 30 : 200)) state.pendingPoints.shift();
     }
   }
 
-  if (state.tripId == null && state.distanceKm >= MIN_SAVE_DISTANCE_KM) {
+  if (state.tripId == null && !state.gap && state.distanceKm >= MIN_SAVE_DISTANCE_KM) {
     void ensureTripPersisted(state);
   }
+}
+
+/** Kat edilen yolu ekler; araç dururken GPS oynaması mesafe ve sahte yolculuk üretmez. */
+function addDistance(state, position, now) {
+  const here = { lat: position.latitude, lng: position.longitude, at: now };
+  if (!state.anchor) { state.anchor = here; return; }
+
+  if (position.speedSource === 'obd' && position.speedKmh === 0) { state.anchor = here; return; }
+
+  const stepKm = haversineDistanceKm(state.anchor.lat, state.anchor.lng, here.lat, here.lng);
+  const slow = (position.speedKmh || 0) < 3;
+  const noiseKm = slow ? Math.max(MIN_STEP_KM, (Number(position.accuracy) || 0) / 1000) : MIN_STEP_KM;
+  if (stepKm < noiseKm) return; // çapa yerinde kalır: gerçek yavaş ilerleme birikince sayılır
+
+  const hours = Math.max(1, now - state.anchor.at) / 3600000;
+  if (stepKm / hours <= MAX_PLAUSIBLE_KMH) state.distanceKm += stepKm;
+  state.anchor = here;
 }
 
 function startFuelSampling() {
   let sampleInFlight = false;
 
+  let lastSampleAt = Date.now();
+
   fuelSampleInterval = setInterval(async () => {
     if (!active || sampleInFlight) return;
     sampleInFlight = true;
     try {
-      const maf = await queryPid('10');
-      if (!maf) return;
-      const litersPerHour = (maf.value * 3600) / (STOICHIOMETRIC_AFR * FUEL_DENSITY_G_PER_L);
-      const litersThisSample = litersPerHour * (FUEL_SAMPLE_INTERVAL_MS / 3600000);
-      active.fuelUsedLiters += litersThisSample;
+      const litersPerHour = await readLitersPerHour();
+      const now = Date.now();
+      // Okuma gecikebilir: sabit aralık değil, gerçekten geçen süre kullanılır (uyku sonrası en çok 15 sn).
+      const elapsedMs = Math.min(now - lastSampleAt, 15000);
+      lastSampleAt = now;
+      if (litersPerHour !== null && active) active.fuelUsedLiters += litersPerHour * (elapsedMs / 3600000);
     } catch (error) {
       logWarn('trip-recorder', 'Yakıt örneklemesi başarısız', error);
     } finally {

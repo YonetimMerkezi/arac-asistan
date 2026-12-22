@@ -12,7 +12,7 @@
 
 import { queryNearbyTaggedNodes } from './overpass-client.js';
 import { onPosition } from '../core/gps-tracker.js';
-import { haversineDistanceKm } from '../trip/geo-utils.js';
+import { haversineDistanceKm, bearingDeg, angleDiff } from '../trip/geo-utils.js';
 import { speak } from '../voice/tts.js';
 import { logInfo } from '../core/logger.js';
 
@@ -24,6 +24,9 @@ const REFRESH_DISTANCE_METERS = 800;
 
 /** @type {number} Bu mesafeye (metre) yaklaşınca sesli uyarı verilir. */
 const ALERT_DISTANCE_METERS = 500;
+
+/** Uyarılmış noktadan bu kadar (metre) uzaklaşınca uyarı yeniden kurulur. */
+const REARM_DISTANCE_METERS = 1500;
 
 /** @typedef {{lat: number, lon: number, alerted: boolean}} CameraPoint */
 
@@ -94,7 +97,7 @@ async function handlePosition(position) {
     await refreshCameras(latitude, longitude);
   }
 
-  checkProximity(latitude, longitude);
+  checkProximity(position);
 }
 
 /**
@@ -102,14 +105,21 @@ async function handlePosition(position) {
  * @param {number} lat
  * @param {number} lon
  */
+const cameraKey = (c) => `${c.lat.toFixed(5)},${c.lon.toFixed(5)}`;
+
 async function refreshCameras(lat, lon) {
   lastRefreshLocation = { lat, lon };
 
   const elements = await queryNearbyTaggedNodes(lat, lon, SEARCH_RADIUS_METERS, 'highway', 'speed_camera');
 
-  cachedCameras = elements
-    .filter((el) => typeof el.lat === 'number' && typeof el.lon === 'number')
-    .map((el) => ({ lat: el.lat, lon: el.lon, alerted: false }));
+  const found = elements.filter((el) => typeof el.lat === 'number' && typeof el.lon === 'number');
+  // Sorgu başarısızsa (boş) bilinen noktalar silinmez; yenilemede uyarısı verilmiş nokta yeniden uyarmaz.
+  const known = new Map(cachedCameras.map((c) => [cameraKey(c), c]));
+  if (found.length > 0) {
+    cachedCameras = found.map((el) => known.get(cameraKey(el)) ?? { lat: el.lat, lon: el.lon, alerted: false });
+  } else {
+    cachedCameras = cachedCameras.filter((c) => haversineDistanceKm(lat, lon, c.lat, c.lon) * 1000 <= SEARCH_RADIUS_METERS);
+  }
 
   if (cachedCameras.length > 0) {
     logInfo('speed-camera-service', `${cachedCameras.length} sabit nokta bulundu`);
@@ -126,14 +136,19 @@ async function refreshCameras(lat, lon) {
  * @param {number} lat
  * @param {number} lon
  */
-function checkProximity(lat, lon) {
+function checkProximity({ latitude, longitude, headingDeg, speedKmh }) {
   for (const camera of cachedCameras) {
-    if (camera.alerted) continue;
-
-    const distanceMeters = haversineDistanceKm(lat, lon, camera.lat, camera.lon) * 1000;
-    if (distanceMeters <= ALERT_DISTANCE_METERS) {
-      camera.alerted = true;
-      void speak(`${Math.round(distanceMeters / 100) * 100} metre sonra hız denetim noktası.`);
+    const distanceMeters = haversineDistanceKm(latitude, longitude, camera.lat, camera.lon) * 1000;
+    if (camera.alerted) {
+      if (distanceMeters > REARM_DISTANCE_METERS) camera.alerted = false; // dönüş yolunda yeniden uyarsın
+      continue;
     }
+    if (distanceMeters > ALERT_DISTANCE_METERS || !(speedKmh > 5)) continue;
+    // Geride kalan ya da yan yoldaki noktalar için uyarma.
+    if (headingDeg != null && Math.abs(angleDiff(bearingDeg(latitude, longitude, camera.lat, camera.lon), headingDeg)) > 60) continue;
+
+    camera.alerted = true;
+    const rounded = Math.round(distanceMeters / 100) * 100;
+    void speak(rounded >= 100 ? `${rounded} metre sonra hız denetim noktası.` : 'Hız denetim noktası.');
   }
 }

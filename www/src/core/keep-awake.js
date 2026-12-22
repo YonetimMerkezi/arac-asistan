@@ -22,6 +22,15 @@ const STORAGE_KEY = 'sda_keep_awake_enabled';
 /** @type {boolean} Şu an ekranın açık tutulup tutulmadığı. */
 let enabled = true;
 
+/** Navigasyon sürerken ekran, kullanıcının kayıtlı tercihi değiştirilmeden açık tutulur. */
+let held = false;
+
+/** @param {boolean} on */
+export async function holdScreenAwake(on) {
+  held = on;
+  await applyState();
+}
+
 /**
  * Kayıtlı tercihe göre ekranı açık tutmayı başlatır (varsayılan: açık).
  * Uygulama açılışında bir kez çağrılmalıdır.
@@ -35,7 +44,7 @@ export async function initKeepAwake() {
     logWarn('keep-awake', 'Tercih okunamadı, varsayılan (açık) kullanılıyor', error);
   }
 
-  if (enabled) {
+  if (enabled || held) {
     await applyState();
   }
 }
@@ -63,7 +72,7 @@ export function isKeepAwakeEnabled() {
  */
 async function applyState() {
   try {
-    if (enabled) {
+    if (enabled || held) {
       await KeepAwake.keepAwake();
       logInfo('keep-awake', 'Ekran açık tutuluyor');
     } else {

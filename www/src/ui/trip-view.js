@@ -20,6 +20,7 @@ import { onStateChange as onBluetoothStateChange } from '../bluetooth/bluetooth-
 import { getUnits } from '../core/units-store.js';
 import { formatDistanceOrSpeed } from '../core/unit-conversion.js';
 import { logError, logWarn } from '../core/logger.js';
+import { navigateTo, onViewChange } from '../core/view-router.js';
 import L from 'leaflet';
 import { offlineTileLayer } from '../maps/offline-tile-layer.js';
 
@@ -46,11 +47,16 @@ export function initTripView() {
   }
 
   renderList();
+  onViewChange((view) => { if (view === 'trip' && viewMode === 'list') renderList(); });
 
   // Bağlantı kurulunca (yolculuk BAŞLAYABİLİR) ve kesilince (yolculuk
   // BİTER) listeyi tazele - böylece canlı kart doğru anda belirir/kaybolur.
+  let lastStatus = null;
   onBluetoothStateChange((state) => {
-    if (state.status === 'connected' || state.status === 'disconnected') renderList();
+    // Ayrıntı ekranı açıkken listeye atılmasın; yalnızca sinyal kalitesi değişince de yeniden çizilmesin.
+    if (state.status === lastStatus) return;
+    lastStatus = state.status;
+    if (viewMode === 'list') renderList();
   });
 
   // DÜZELTME: önceden ekran yalnızca yolculuk BİTİNCE (yukarıdaki olay)
@@ -73,6 +79,7 @@ async function renderList() {
   viewMode = 'list';
 
   const trips = await listTrips();
+  if (viewMode !== 'list') return; // liste okunurken bir yolculuğun ayrıntısı açıldı
   const activeStats = getActiveTripStats();
   const liveCardHtml = activeStats ? buildLiveTripCardHtml(activeStats) : '';
 
@@ -86,7 +93,11 @@ async function renderList() {
     return;
   }
 
-  container.innerHTML = `${liveCardHtml}<div data-trip-list></div>`;
+  container.innerHTML = `
+    ${liveCardHtml}
+    <button type="button" data-open-analysis class="sda-btn sda-btn--secondary" style="width:100%; margin-bottom:12px;">Sürüş analizi ve puanı</button>
+    <div data-trip-list></div>`;
+  container.querySelector('[data-open-analysis]').addEventListener('click', () => navigateTo('ai'));
   const listEl = container.querySelector('[data-trip-list]');
 
   for (const trip of trips) {
@@ -142,7 +153,7 @@ function buildLiveTripCardHtml(stats) {
         <div><p class="sda-card__label">Mesafe</p><p data-live-distance class="sda-card__value">${formatTripDistance(stats.distanceKm)}</p></div>
         <div><p class="sda-card__label">Süre</p><p data-live-duration class="sda-card__value">${elapsedMinutes} dk</p></div>
         <div><p class="sda-card__label">Azami Hız</p><p data-live-max-speed class="sda-card__value">${formatTripSpeed(stats.maxSpeedKmh)}</p></div>
-        <div><p class="sda-card__label">Şu Anki Hız</p><p data-live-current-speed class="sda-card__value">-- km/h</p></div>
+        <div><p class="sda-card__label">Şu Anki Hız</p><p data-live-current-speed class="sda-card__value">--</p></div>
       </div>
     </div>
   `;
@@ -191,10 +202,10 @@ async function renderDetail(tripId) {
       <div class="sda-card"><p class="sda-card__label">Mesafe</p><p class="sda-card__value">${formatTripDistance(trip.distance_km)}</p></div>
       <div class="sda-card"><p class="sda-card__label">Süre</p><p class="sda-card__value">${formatDuration(trip.duration_s)}</p></div>
       <div class="sda-card"><p class="sda-card__label">Ort. Hız</p><p class="sda-card__value">${formatTripSpeed(trip.avg_speed_kmh)}</p></div>
-      <div class="sda-card"><p class="sda-card__label">Yakıt</p><p class="sda-card__value">${trip.fuel_used_l.toFixed(2)} L</p></div>
+      <div class="sda-card"><p class="sda-card__label">Yakıt</p><p class="sda-card__value">${trip.fuel_used_l > 0 ? `${trip.fuel_used_l.toFixed(2)} L` : '—'}</p></div>
     </div>
     ${points.length > 1 ? '<div data-trip-map style="height:280px; border-radius:var(--sda-radius-2); overflow:hidden; margin-bottom:var(--sda-space-4);"></div>' : ''}
-    <canvas data-trip-chart height="180"></canvas>
+    <div style="position:relative; height:200px;"><canvas data-trip-chart></canvas></div>
     <div style="display:flex; gap: var(--sda-space-3); margin-top: var(--sda-space-4);">
       <button type="button" data-export="pdf" class="sda-nav-btn" style="background:var(--sda-accent-soft); flex:1;">PDF</button>
       <button type="button" data-export="excel" class="sda-nav-btn" style="background:var(--sda-accent-2-soft); flex:1;">Excel</button>
@@ -216,7 +227,7 @@ async function renderDetail(tripId) {
   container.querySelector('[data-export="pdf"]')?.addEventListener('click', async () => {
     try {
       const blob = generateTripPdfReport(trip);
-      await saveAndShareReport(blob, `yolculuk-${trip.id}.pdf`);
+      if (!await saveAndShareReport(blob, `yolculuk-${trip.id}.pdf`)) alert('Rapor paylaşılamadı.');
     } catch (error) {
       logError('trip-view', 'PDF raporu oluşturulamadı', error);
       alert('PDF raporu oluşturulamadı. Lütfen tekrar deneyin.');
@@ -226,7 +237,7 @@ async function renderDetail(tripId) {
   container.querySelector('[data-export="excel"]')?.addEventListener('click', async () => {
     try {
       const blob = generateTripExcelReport(trip, points);
-      await saveAndShareReport(blob, `yolculuk-${trip.id}.xlsx`);
+      if (!await saveAndShareReport(blob, `yolculuk-${trip.id}.xlsx`)) alert('Rapor paylaşılamadı.');
     } catch (error) {
       logError('trip-view', 'Excel raporu oluşturulamadı', error);
       alert('Excel raporu oluşturulamadı. Lütfen tekrar deneyin.');

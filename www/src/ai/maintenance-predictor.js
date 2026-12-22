@@ -13,6 +13,7 @@
 
 import { listMaintenanceItems } from '../data/maintenance-repository.js';
 import { getEstimatedOdometerKm } from '../fuel/odometer-estimator.js';
+import { getMaintenanceStatus } from '../maintenance/maintenance-status.js';
 import { listTripsSince } from '../data/trip-repository.js';
 
 /** @type {number} Günlük ortalama km hesaplanırken bakılan geçmiş pencere. */
@@ -47,17 +48,13 @@ export async function predictMaintenance() {
     : null;
 
   return items
-    .filter((item) => item.interval_km && item.last_done_km !== null)
     .map((item) => {
-      const kmRemaining = odometerKm !== null
-        ? (item.last_done_km + item.interval_km) - odometerKm
-        : null;
-
-      const estimatedDaysRemaining = kmRemaining !== null && dailyAvgKm && dailyAvgKm > 0
-        ? Math.round(kmRemaining / dailyAvgKm)
-        : null;
-
-      return { item, kmRemaining, estimatedDaysRemaining };
+      const status = getMaintenanceStatus(item, odometerKm);
+      const byKm = status.kmRemaining !== null && dailyAvgKm > 0 ? Math.max(0, Math.round(status.kmRemaining / dailyAvgKm)) : null;
+      // Km ve süre sınırından hangisi önce dolacaksa o.
+      const days = [byKm, status.daysRemaining].filter((d) => d !== null);
+      return { item, ...status, estimatedDaysRemaining: days.length ? Math.max(0, Math.min(...days)) : null };
     })
-    .sort((a, b) => (a.kmRemaining ?? Infinity) - (b.kmRemaining ?? Infinity));
+    .sort((a, b) => (a.estimatedDaysRemaining ?? Infinity) - (b.estimatedDaysRemaining ?? Infinity)
+      || (a.kmRemaining ?? Infinity) - (b.kmRemaining ?? Infinity));
 }

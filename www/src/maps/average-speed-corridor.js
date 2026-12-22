@@ -13,9 +13,8 @@
 
 import { onPosition } from '../core/gps-tracker.js';
 import { listCorridors, createCorridor } from '../data/corridor-repository.js';
-import { getCachedCameras } from './speed-camera-service.js';
 import { findAverageSpeedZones } from './average-speed-zone-finder.js';
-import { haversineDistanceKm } from '../trip/geo-utils.js';
+import { haversineDistanceKm, bearingDeg, angleDiff } from '../trip/geo-utils.js';
 import { speak } from '../voice/tts.js';
 import { logInfo, logWarn } from '../core/logger.js';
 
@@ -38,7 +37,7 @@ let lastAutoDetectLocation = null;
 /** @type {import('../data/corridor-repository.js').SpeedCorridor[]} */
 let corridors = [];
 
-/** @type {Map<number, number>} corridorId -> giriş zamanı (ms), koridordeyken. */
+/** @type {Map<number, {at: number, km: number, lat: number, lon: number}>} corridorId -> giriş zamanı ve katedilen yol. */
 const activeEntries = new Map();
 
 /** @type {(() => void)|null} */
@@ -86,19 +85,31 @@ function handlePosition(position) {
         position.latitude, position.longitude, corridor.entry_lat, corridor.entry_lon,
       ) * 1000;
 
-      if (distanceToEntry <= TRIGGER_RADIUS_METERS) {
-        activeEntries.set(corridor.id, Date.now());
+      // Ters yönden geçerken (çıkıştan girişe) koridora girilmiş sayılmaz.
+      const towardExit = position.headingDeg == null || Math.abs(angleDiff(
+        bearingDeg(corridor.entry_lat, corridor.entry_lon, corridor.exit_lat, corridor.exit_lon), position.headingDeg,
+      )) < 90;
+      if (distanceToEntry <= TRIGGER_RADIUS_METERS && towardExit) {
+        activeEntries.set(corridor.id, { at: Date.now(), km: 0, lat: position.latitude, lon: position.longitude });
         void speak(`${corridor.name} ortalama hız koridoruna girdiniz. Hız sınırı saatte ${corridor.limit_kmh} kilometre.`);
       }
     } else {
+      // Ortalama hız kuş uçuşu mesafeyle değil, GERÇEKTEN katedilen yolla hesaplanır (kuş uçuşu düşük gösteriyordu).
+      const entry = activeEntries.get(corridor.id);
+      entry.km += haversineDistanceKm(entry.lat, entry.lon, position.latitude, position.longitude);
+      entry.lat = position.latitude;
+      entry.lon = position.longitude;
+      // Koridordan ayrılan (yan yola sapan) araç sonsuza dek "içeride" kalmasın.
+      const lengthKm = haversineDistanceKm(corridor.entry_lat, corridor.entry_lon, corridor.exit_lat, corridor.exit_lon);
+      if (entry.km > lengthKm * 2 + 1 || Date.now() - entry.at > 2 * 3600000) { activeEntries.delete(corridor.id); continue; }
+
       const distanceToExit = haversineDistanceKm(
         position.latitude, position.longitude, corridor.exit_lat, corridor.exit_lon,
       ) * 1000;
 
       if (distanceToExit <= TRIGGER_RADIUS_METERS) {
-        const enteredAt = activeEntries.get(corridor.id);
         activeEntries.delete(corridor.id);
-        announceExit(corridor, enteredAt);
+        announceExit(corridor, entry);
       }
     }
   }
@@ -123,7 +134,7 @@ async function maybeAutoDetectZones(position) {
 
   try {
     const candidates = await findAverageSpeedZones(
-      position.latitude, position.longitude, AUTO_DETECT_RADIUS_METERS, getCachedCameras(),
+      position.latitude, position.longitude, AUTO_DETECT_RADIUS_METERS,
     );
 
     for (const zone of candidates) {
@@ -153,12 +164,9 @@ async function maybeAutoDetectZones(position) {
  * @param {import('../data/corridor-repository.js').SpeedCorridor} corridor
  * @param {number} enteredAt
  */
-function announceExit(corridor, enteredAt) {
-  const elapsedHours = (Date.now() - enteredAt) / 3600000;
-  const corridorLengthKm = haversineDistanceKm(
-    corridor.entry_lat, corridor.entry_lon, corridor.exit_lat, corridor.exit_lon,
-  );
-  const avgSpeedKmh = elapsedHours > 0 ? corridorLengthKm / elapsedHours : 0;
+function announceExit(corridor, entry) {
+  const elapsedHours = (Date.now() - entry.at) / 3600000;
+  const avgSpeedKmh = elapsedHours > 0 ? entry.km / elapsedHours : 0;
 
   const exceeded = avgSpeedKmh > corridor.limit_kmh;
   const message = exceeded
