@@ -9,11 +9,12 @@
  * ---------------------------------------------------------------------------
  */
 
-import { listTrips, getTripDetail, deleteTrip } from '../data/trip-repository.js';
+import { listTrips, listTripsSince, getTripDetail, deleteTrip } from '../data/trip-repository.js';
 import { getActiveTripStats } from '../trip/trip-recorder.js';
 import { onPosition } from '../core/gps-tracker.js';
 import { saveAndShareReport } from '../trip/file-export.js';
 import { onStateChange as onBluetoothStateChange } from '../bluetooth/bluetooth-manager.js';
+import { iconMarkup } from './icons.js';
 import { getUnits } from '../core/units-store.js';
 import { formatDistanceOrSpeed } from '../core/unit-conversion.js';
 import { logError, logWarn } from '../core/logger.js';
@@ -86,60 +87,96 @@ async function renderList() {
   const liveCardHtml = activeStats ? buildLiveTripCardHtml(activeStats) : '';
 
   if (trips.length === 0 && !activeStats) {
-    container.innerHTML = `
-      <div class="sda-empty-state">
-        <p class="sda-empty-state__title">Henüz yolculuk yok</p>
-        <p>Araca bağlandığında yolculuk kaydı otomatik başlayacak.</p>
-      </div>
-    `;
+    container.innerHTML = '<div class="sg-hero"><p class="sg-hero__label">Yolculuklar</p><p class="sg-hero__note">Araca bağlandığınızda kayıt kendiliğinden başlar; rota, hız ve süre burada görünür.</p></div>';
     return;
   }
 
+  const now = new Date();
+  const monthTrips = await listTripsSince(new Date(now.getFullYear(), now.getMonth(), 1).getTime());
+  if (viewMode !== 'list') return;
+  const sum = (key) => monthTrips.reduce((total, t) => total + (t[key] ?? 0), 0);
+
   container.innerHTML = `
     ${liveCardHtml}
-    <button type="button" data-open-analysis class="sda-btn sda-btn--secondary" style="width:100%; margin-bottom:12px;">Sürüş analizi ve puanı</button>
+    <div class="sg-hero">
+      <p class="sg-hero__label">Bu ay gidilen yol</p>
+      <p class="sg-hero__value">${valueWithUnit(formatTripDistance(sum('distance_km'), 0))}</p>
+      <div class="sg-facts">
+        ${fact('Yolculuk', monthTrips.length)}
+        ${fact('Sürüş süresi', formatDuration(sum('duration_s')))}
+        ${fact('Yakıt maliyeti', sum('fuel_cost') > 0 ? `≈ ${Math.round(sum('fuel_cost')).toLocaleString('tr-TR')} ₺` : '—')}
+      </div>
+    </div>
+    <button type="button" data-open-analysis class="sg-main sg-soft">${iconMarkup('analytics', { size: 20 })} Sürüş analizi ve puanı</button>
     <div data-trip-list></div>`;
   container.querySelector('[data-open-analysis]').addEventListener('click', () => navigateTo('ai'));
-  const listEl = container.querySelector('[data-trip-list]');
 
+  // Günlere göre gruplanır.
+  const days = new Map();
   for (const trip of trips) {
-    const item = document.createElement('div');
-    item.className = 'sda-card';
-    item.style.cssText = 'display:flex; align-items:center; gap:8px; width:100%; margin-bottom: var(--sda-space-3);';
-
-    const info = document.createElement('button');
-    info.type = 'button';
-    info.style.cssText = 'flex:1; text-align:left; border:none; background:none; cursor:pointer; padding:0;';
-    info.innerHTML = `
-      <p class="sda-card__label">${new Date(trip.start_time).toLocaleDateString('tr-TR')}</p>
-      <p class="sda-card__value" style="font-size:1.1rem;">${formatTripDistance(trip.distance_km)} · ${formatTripSpeed(trip.avg_speed_kmh)} ort.</p>
-    `;
-    info.addEventListener('click', () => {
-      viewMode = 'detail';
-      renderDetail(trip.id);
-    });
-
-    const deleteBtn = document.createElement('button');
-    deleteBtn.type = 'button';
-    deleteBtn.setAttribute('aria-label', 'Yolculuğu sil');
-    deleteBtn.style.cssText = 'border:none; background:none; cursor:pointer; font-size:1.2rem; padding:8px; color:var(--sda-danger, #e63946);';
-    deleteBtn.textContent = '🗑';
-    deleteBtn.addEventListener('click', async (event) => {
-      event.stopPropagation();
-      if (!confirm('Bu yolculuk kaydı silinsin mi? Bu işlem geri alınamaz.')) return;
-      try {
-        await deleteTrip(trip.id);
-        renderList();
-      } catch (error) {
-        logError('trip-view', 'Yolculuk silinemedi', error);
-        alert('Yolculuk silinemedi. Lütfen tekrar deneyin.');
-      }
-    });
-
-    item.appendChild(info);
-    item.appendChild(deleteBtn);
-    listEl.appendChild(item);
+    const key = dayTitle(trip.start_time);
+    if (!days.has(key)) days.set(key, []);
+    days.get(key).push(trip);
   }
+  const listEl = container.querySelector('[data-trip-list]');
+  listEl.innerHTML = [...days].map(([day, rows]) => `
+    <section>
+      <p class="sg-title">${day}<small>${formatTripDistance(rows.reduce((t, x) => t + x.distance_km, 0))}</small></p>
+      <div class="sg-list">${rows.map((trip) => `
+        <div class="sg-row">
+          <button type="button" class="sg-row__body" data-open-trip="${trip.id}">
+            <span class="sg-row__top"><span>${formatTripDistance(trip.distance_km)}</span><span>${formatDuration(trip.duration_s)}</span></span>
+            <span class="sg-row__sub" style="display:block;">${timeRange(trip)} · ort. ${formatTripSpeed(trip.avg_speed_kmh)}</span>
+          </button>
+          <button type="button" class="sg-icon sg-icon--danger" data-delete-trip="${trip.id}" aria-label="Yolculuğu sil">${iconMarkup('delete', { size: 20 })}</button>
+        </div>`).join('')}
+      </div>
+    </section>`).join('');
+
+  listEl.addEventListener('click', async (event) => {
+    const open = event.target.closest('[data-open-trip]');
+    if (open) {
+      viewMode = 'detail';
+      void renderDetail(Number(open.dataset.openTrip));
+      return;
+    }
+    const remove = event.target.closest('[data-delete-trip]');
+    if (remove && await confirmDelete(Number(remove.dataset.deleteTrip))) renderList();
+  });
+}
+
+/** @returns {Promise<boolean>} Silindi mi */
+async function confirmDelete(tripId) {
+  if (!confirm('Bu yolculuk kaydı silinsin mi? Bu işlem geri alınamaz.')) return false;
+  try {
+    await deleteTrip(tripId);
+    return true;
+  } catch (error) {
+    logError('trip-view', 'Yolculuk silinemedi', error);
+    alert('Yolculuk silinemedi. Lütfen tekrar deneyin.');
+    return false;
+  }
+}
+
+const fact = (label, value) => `<div class="sg-fact"><span>${label}</span><strong>${value}</strong></div>`;
+
+/** "18.1 km" → birimi küçük yazılmış HTML. */
+function valueWithUnit(text) {
+  const [value, ...unit] = text.split(' ');
+  return `${value} <small>${unit.join(' ')}</small>`;
+}
+
+const clock = (time) => new Date(time).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+const timeRange = (trip) => `${clock(trip.start_time)} – ${clock(trip.end_time ?? trip.start_time + (trip.duration_s ?? 0) * 1000)}`;
+
+/** "Bugün", "Dün" ya da "21 Aralık Pazartesi". */
+function dayTitle(time) {
+  const dayStart = (t) => new Date(t).setHours(0, 0, 0, 0);
+  const diff = Math.round((dayStart(Date.now()) - dayStart(time)) / 86400000);
+  if (diff === 0) return 'Bugün';
+  if (diff === 1) return 'Dün';
+  const sameYear = new Date(time).getFullYear() === new Date().getFullYear();
+  return new Date(time).toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', weekday: 'long', ...(sameYear ? {} : { year: 'numeric' }) });
 }
 
 /**
@@ -147,15 +184,14 @@ async function renderList() {
  * @returns {string}
  */
 function buildLiveTripCardHtml(stats) {
-  const elapsedMinutes = Math.round((Date.now() - stats.startedAt) / 60000);
   return `
-    <div class="sda-card sda-card--elevated" style="margin-bottom:var(--sda-space-4); border:1px solid var(--sda-accent);">
-      <p class="sda-card__label" style="color:var(--sda-accent);">● Devam Eden Yolculuk</p>
-      <div class="sda-grid" style="margin-top:8px;">
-        <div><p class="sda-card__label">Mesafe</p><p data-live-distance class="sda-card__value">${formatTripDistance(stats.distanceKm)}</p></div>
-        <div><p class="sda-card__label">Süre</p><p data-live-duration class="sda-card__value">${elapsedMinutes} dk</p></div>
-        <div><p class="sda-card__label">Azami Hız</p><p data-live-max-speed class="sda-card__value">${formatTripSpeed(stats.maxSpeedKmh)}</p></div>
-        <div><p class="sda-card__label">Şu Anki Hız</p><p data-live-current-speed class="sda-card__value">--</p></div>
+    <div class="sg-hero sg-live" data-live-card>
+      <p class="sg-hero__label">Yolculuk kaydediliyor</p>
+      <p class="sg-hero__value" data-live-distance>${valueWithUnit(formatTripDistance(stats.distanceKm))}</p>
+      <div class="sg-facts">
+        <div class="sg-fact"><span>Süre</span><strong data-live-duration>${formatDuration((Date.now() - stats.startedAt) / 1000)}</strong></div>
+        <div class="sg-fact"><span>Şu an</span><strong data-live-current-speed>--</strong></div>
+        <div class="sg-fact"><span>En yüksek</span><strong data-live-max-speed>${formatTripSpeed(stats.maxSpeedKmh)}</strong></div>
       </div>
     </div>
   `;
@@ -169,7 +205,7 @@ function buildLiveTripCardHtml(stats) {
  */
 function updateLiveTripCard(position) {
   const stats = getActiveTripStats();
-  const card = container?.querySelector('[data-live-distance]')?.closest('.sda-card');
+  const card = container?.querySelector('[data-live-card]');
   if (!container) return;
 
   if (!stats) {
@@ -183,8 +219,8 @@ function updateLiveTripCard(position) {
   const maxSpeedEl = container.querySelector('[data-live-max-speed]');
   const currentSpeedEl = container.querySelector('[data-live-current-speed]');
 
-  if (distanceEl) distanceEl.textContent = formatTripDistance(stats.distanceKm);
-  if (durationEl) durationEl.textContent = `${Math.round((Date.now() - stats.startedAt) / 60000)} dk`;
+  if (distanceEl) distanceEl.innerHTML = valueWithUnit(formatTripDistance(stats.distanceKm));
+  if (durationEl) durationEl.textContent = formatDuration((Date.now() - stats.startedAt) / 1000);
   if (maxSpeedEl) maxSpeedEl.textContent = formatTripSpeed(stats.maxSpeedKmh);
   if (currentSpeedEl) currentSpeedEl.textContent = formatTripSpeed(position.speedKmh);
 }
@@ -201,29 +237,38 @@ async function renderDetail(tripId) {
   if (!trip) return;
 
   container.innerHTML = `
-    <button type="button" data-back style="background:none;border:none;color:var(--sda-accent);margin-bottom:var(--sda-space-3);">← Geri</button>
-    <div class="sda-grid" style="margin-bottom:var(--sda-space-4);">
-      <div class="sda-card"><p class="sda-card__label">Mesafe</p><p class="sda-card__value">${formatTripDistance(trip.distance_km)}</p></div>
-      <div class="sda-card"><p class="sda-card__label">Süre</p><p class="sda-card__value">${formatDuration(trip.duration_s)}</p></div>
-      <div class="sda-card"><p class="sda-card__label">Ort. Hız</p><p class="sda-card__value">${formatTripSpeed(trip.avg_speed_kmh)}</p></div>
-      <div class="sda-card"><p class="sda-card__label">Yakıt</p><p class="sda-card__value">${trip.fuel_used_l > 0 ? `${trip.fuel_used_l.toFixed(2)} L` : '—'}</p></div>
-      <div class="sda-card"><p class="sda-card__label">Azami Hız</p><p class="sda-card__value">${formatTripSpeed(trip.max_speed_kmh)}</p></div>
-      <div class="sda-card"><p class="sda-card__label">Yakıt Maliyeti</p><p class="sda-card__value">${trip.fuel_cost ? `≈ ${trip.fuel_cost.toFixed(0)} ₺` : '—'}</p></div>
+    <div class="sg-head">
+      <button type="button" data-back class="sg-icon" aria-label="Yolculuk listesine dön">${iconMarkup('back', { size: 22 })}</button>
+      <h3>${dayTitle(trip.start_time)}<small>${timeRange(trip)}</small></h3>
+      <button type="button" data-delete class="sg-icon sg-icon--danger" aria-label="Yolculuğu sil">${iconMarkup('delete', { size: 20 })}</button>
+    </div>
+    <div class="sg-hero">
+      <p class="sg-hero__label">Mesafe</p>
+      <p class="sg-hero__value">${valueWithUnit(formatTripDistance(trip.distance_km))}</p>
+      <div class="sg-facts">
+        ${fact('Süre', formatDuration(trip.duration_s))}
+        ${fact('Ortalama', formatTripSpeed(trip.avg_speed_kmh))}
+        ${fact('En yüksek', formatTripSpeed(trip.max_speed_kmh))}
+        ${trip.fuel_used_l > 0 ? fact('Yakıt', `${trip.fuel_used_l.toFixed(2).replace('.', ',')} L`) : ''}
+        ${trip.fuel_cost ? fact('Yakıt maliyeti', `≈ ${trip.fuel_cost.toFixed(0)} ₺`) : ''}
+      </div>
     </div>
     ${points.length > 1 ? `
-    <div data-trip-map style="height:300px; border-radius:var(--sda-radius-2); overflow:hidden; margin-bottom:8px;"></div>
-    <div style="display:flex; flex-wrap:wrap; gap:4px 12px; margin-bottom:var(--sda-space-4); font-size:.78rem; color:var(--sda-text-muted);">
-      ${SPEED_BANDS.map((b) => `<span style="display:inline-flex; align-items:center; gap:5px;"><i style="width:16px; height:5px; border-radius:3px; background:${b.color};"></i>${b.label}</span>`).join('')}
+    <div data-trip-map class="sg-map"></div>
+    <div class="sg-legend">
+      ${SPEED_BANDS.map((b) => `<span><i style="background:${b.color};"></i>${b.label}</span>`).join('')}
       <span>km/sa</span>
       ${points.some((p) => p.estimated) ? '<span style="flex-basis:100%;">Kesik çizgi: konum alınamadı, kara yolundan tamamlandı.</span>' : ''}
     </div>
-    <p class="sda-card__label">Hız grafiği</p>
-    <div style="position:relative; height:220px;"><canvas data-trip-chart></canvas></div>` : '<p class="sda-card__label">Bu yolculukta harita ve grafik için yeterli konum yok.</p>'}
-    <div style="display:flex; gap: var(--sda-space-3); margin-top: var(--sda-space-4);">
-      <button type="button" data-export="pdf" class="sda-nav-btn" style="background:var(--sda-accent-soft); flex:1;">PDF</button>
-      <button type="button" data-export="excel" class="sda-nav-btn" style="background:var(--sda-accent-2-soft); flex:1;">Excel</button>
+    <p class="sg-title">Hız grafiği<small>Dokunun, yeri haritada görünsün</small></p>
+    <div class="sg-card"><div style="position:relative; height:220px;"><canvas data-trip-chart></canvas></div></div>
+    ${speedShareMarkup(points)}` : '<div class="sg-list"><p class="sg-empty">Bu yolculukta harita ve grafik için yeterli konum yok.</p></div>'}
+    <div class="sg-actions">
+      <button type="button" data-export="pdf" class="sg-main sg-soft">PDF paylaş</button>
+      <button type="button" data-export="excel" class="sg-main sg-soft">Excel paylaş</button>
     </div>
   `;
+  container.scrollTop = 0;
 
   const canvas = container.querySelector('[data-trip-chart]');
   // Harita, grafik ve rapor kitaplıkları açılışta değil, burada yüklenir.
@@ -239,11 +284,13 @@ async function renderDetail(tripId) {
   const mapEl = container.querySelector('[data-trip-map]');
   if (mapEl && points.length > 1) void renderTripRouteMap(mapEl, points).catch((error) => logError('trip-view', 'Rota haritası çizilemedi', error));
 
-  container.querySelector('[data-back]')?.addEventListener('click', () => {
+  const leave = () => {
     destroyChart?.();
     if (tripMap) { tripMap.remove(); tripMap = null; }
     renderList();
-  });
+  };
+  container.querySelector('[data-back]').addEventListener('click', leave);
+  container.querySelector('[data-delete]').addEventListener('click', async () => { if (await confirmDelete(trip.id)) leave(); });
 
   container.querySelector('[data-export="pdf"]')?.addEventListener('click', async () => {
     try {
@@ -266,6 +313,24 @@ async function renderDetail(tripId) {
       alert('Excel raporu oluşturulamadı. Lütfen tekrar deneyin.');
     }
   });
+}
+
+/** Sürenin hız aralıklarına dağılımı; tahmini (GPS'siz) bölümler sayılmaz. */
+function speedShareMarkup(points) {
+  const times = SPEED_BANDS.map(() => 0);
+  for (let i = 1; i < points.length; i += 1) {
+    if (points[i].estimated || points[i - 1].estimated) continue;
+    times[SPEED_BANDS.findIndex((b) => (points[i].speed_kmh ?? 0) < b.below)] += Math.min(30000, points[i].recorded_at - points[i - 1].recorded_at);
+  }
+  const total = times.reduce((a, b) => a + b, 0);
+  if (total < 60000) return '';
+  const used = SPEED_BANDS.map((b, i) => ({ ...b, share: times[i] / total })).filter((b) => b.share > 0);
+  return `
+    <p class="sg-title">Süre hangi hızda geçti</p>
+    <div class="sg-card">
+      <div class="sg-share">${used.map((b) => `<i style="flex:${b.share}; background:${b.color};"></i>`).join('')}</div>
+      <div class="sg-legend">${used.map((b) => `<span><i style="background:${b.color};"></i>${b.label}: %${Math.round(b.share * 100)}</span>`).join('')}</div>
+    </div>`;
 }
 
 /**
@@ -385,9 +450,9 @@ function detectStops(points) {
  * @returns {string}
  */
 function formatDuration(totalSeconds) {
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  return `${hours} sa ${minutes} dk`;
+  const hours = Math.floor((totalSeconds ?? 0) / 3600);
+  const minutes = Math.floor(((totalSeconds ?? 0) % 3600) / 60);
+  return hours ? `${hours} sa ${minutes} dk` : `${minutes} dk`;
 }
 
 /**
@@ -395,9 +460,9 @@ function formatDuration(totalSeconds) {
  * @param {number} km
  * @returns {string}
  */
-function formatTripDistance(km) {
+function formatTripDistance(km, digits = 1) {
   const { value, unit } = formatDistanceOrSpeed(km, getUnits().distance, 'km');
-  return `${value.toFixed(1)} ${unit}`;
+  return `${value.toFixed(digits).replace('.', ',')} ${unit}`;
 }
 
 /**
@@ -406,5 +471,5 @@ function formatTripDistance(km) {
  */
 function formatTripSpeed(kmh) {
   const { value, unit } = formatDistanceOrSpeed(kmh, getUnits().distance, 'km/h');
-  return `${value.toFixed(0)} ${unit}`;
+  return `${value.toFixed(0)} ${unit.replace('km/h', 'km/sa')}`;
 }

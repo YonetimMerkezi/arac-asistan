@@ -1,5 +1,6 @@
 add
 add_location_alt
+arrow_back
 arrow_downward
 arrow_upward
 auto_awesome

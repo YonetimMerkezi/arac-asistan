@@ -98,16 +98,14 @@
   .sda-clock-card [data-weather] p:first-child { font-size: 1.05rem !important; }
   .sda-clock-card .sda-card__label { margin: 0 !important; font-size: 0.65rem; }
 
-  /* Ayarlar/Yakıt/Arıza: kartlar iki sütuna akar (yatay alan boşa gitmez). */
+  /* Ayarlar/Arıza: kartlar iki sütuna akar (yatay alan boşa gitmez). */
   [data-view='settings']:not([hidden]),
-  [data-view='fuel']:not([hidden]),
   [data-view='diagnostics']:not([hidden]) {
     display: block;
     column-count: 2;
     column-gap: 10px;
   }
   [data-view='settings'] > *,
-  [data-view='fuel'] > *,
   [data-view='diagnostics'] > * {
     break-inside: avoid;
     margin-bottom: 8px;

@@ -13,6 +13,7 @@ import { computeFuelStats } from '../fuel/fuel-stats.js';
 import { hasNotificationPermission, requestNotificationPermission } from '../core/notifications.js';
 import { clearMaintenanceAlert, syncReminders } from '../maintenance/maintenance-reminder.js';
 import { escapeHtml } from '../core/html.js';
+import { iconMarkup } from './icons.js';
 import { onViewChange } from '../core/view-router.js';
 import { getEstimatedOdometerKm, setOdometerBaseline } from '../fuel/odometer-estimator.js';
 import { getFuelStationCache, onFuelStationCacheUpdate, forceRefreshFuelStationCache } from '../maps/fuel-station-cache.js';
@@ -40,6 +41,13 @@ const MAINTENANCE_TYPES = [
   { value: 'emission', label: 'Egzoz Emisyonu' },
 ];
 
+/** Yakıt / Fiyatlar / Bakım bölümleri arasında geçer. */
+function showTab(container, name) {
+  container.querySelectorAll('[data-fuel-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.fuelTab === name)));
+  container.querySelectorAll('[data-fuel-page]').forEach((p) => { p.hidden = p.dataset.fuelPage !== name; });
+  container.scrollTop = 0;
+}
+
 /**
  * Yakıt & Bakım görünümünü başlatır.
  */
@@ -51,73 +59,95 @@ export function initFuelView() {
   }
 
   container.innerHTML = `
-    <h3 style="margin:4px 0;">Yakıt</h3>
-    <button type="button" data-open-region-picker class="sda-btn sda-btn--secondary" style="width:100%; margin-bottom:12px;">
-      📍 İl/İlçe Seç - Başka Bölgenin Fiyatlarını Gör
-    </button>
-    <form data-fuel-form class="sda-card" style="display:grid; gap:8px; margin-bottom:16px;">
-      <p data-fuel-form-title hidden style="margin:0; font-weight:700;">Yakıt kaydını düzenle</p>
-      <label class="sda-card__label">Alış tarihi
-        <input name="date" type="date" required style="padding:8px; width:100%; box-sizing:border-box;">
-      </label>
-      <select name="station" data-station-select style="padding:8px;">
-        <option value="">İstasyon seç (fiyat otomatik dolsun)...</option>
-      </select>
-      <select name="fuelType" data-fuel-type-select style="padding:8px;">
-        <option value="lpg" selected>LPG</option>
-        <option value="benzin">Benzin</option>
-        <option value="motorin">Motorin</option>
-      </select>
-      <label class="sda-card__label">Birim fiyat (₺/L)
-        <input name="pricePerLiter" type="number" step="0.01" data-price-input placeholder="İstasyon yoksa elle girin" style="padding:8px; width:100%; box-sizing:border-box;">
-      </label>
-      <label class="sda-card__label">Litre
-        <input name="liters" type="number" step="0.01" placeholder="" required style="padding:8px; width:100%; box-sizing:border-box;">
-      </label>
-      <label class="sda-card__label">Tutar (₺)
-        <input name="amount" type="number" step="0.01" placeholder="" required style="padding:8px; width:100%; box-sizing:border-box;">
-      </label>
-      <label class="sda-card__label">Kilometre
-        <input name="odometer" type="number" step="1" placeholder="Göstergedeki kilometre (tüketim için)" style="padding:8px; width:100%; box-sizing:border-box;">
-      </label>
-      <label style="display:flex; align-items:center; gap:8px; font-size:.9rem;"><input name="fullTank" type="checkbox" checked style="width:20px; height:20px;"> Depo doldu</label>
-      <p data-last-odometer-hint class="sda-card__label" style="margin:0;"></p>
-      <button type="submit" data-fuel-submit class="sda-nav-btn" style="background:var(--sda-accent-soft);">Kaydet</button>
-      <button type="button" data-fuel-cancel hidden class="sda-btn sda-btn--secondary">Vazgeç</button>
-    </form>
-    <div data-fuel-stats class="sda-card" style="margin-bottom:16px;"></div>
-    <div data-fuel-chart-box hidden style="position:relative; height:160px; margin-bottom:16px;"><canvas data-fuel-chart></canvas></div>
-    <div data-fuel-list style="margin-bottom:24px;"></div>
+    <div class="sg-tabs" role="tablist">
+      <button type="button" class="sg-tab" role="tab" data-fuel-tab="fuel" aria-selected="true">Yakıt</button>
+      <button type="button" class="sg-tab" role="tab" data-fuel-tab="prices" aria-selected="false">Fiyatlar</button>
+      <button type="button" class="sg-tab" role="tab" data-fuel-tab="care" aria-selected="false">Bakım</button>
+    </div>
 
-    <h3 style="margin:4px 0;">Bölgedeki Yakıt Fiyatları</h3>
-    <div data-fuel-price-list style="margin-bottom:24px;"></div>
+    <section data-fuel-page="fuel">
+      <div data-fuel-stats class="sg-hero"></div>
+      <button type="button" data-fuel-open class="sg-main">${iconMarkup('add', { size: 22 })} Yakıt ekle</button>
+      <form data-fuel-form hidden class="sg-card sg-form">
+        <h4 data-fuel-form-title class="sg-wide">Yakıt ekle</h4>
+        <div data-fuel-pick class="sg-pick sg-wide" role="group" aria-label="Yakıt türü">
+          ${Object.entries(FUEL_LABELS).map(([value, label]) => `<button type="button" data-fuel-pick-value="${value}">${label}</button>`).join('')}
+        </div>
+        <select name="fuelType" data-fuel-type-select hidden>
+          <option value="lpg" selected>LPG</option>
+          <option value="benzin">Benzin</option>
+          <option value="motorin">Motorin</option>
+        </select>
+        <label class="sg-field">Tarih
+          <input name="date" type="date" required>
+        </label>
+        <label class="sg-field">İstasyon
+          <select name="station" data-station-select><option value="">Seçin</option></select>
+        </label>
+        <label class="sg-field sg-wide">Birim fiyat (₺/L)
+          <input name="pricePerLiter" type="number" step="any" min="0" inputmode="decimal" data-price-input placeholder="İstasyon seçince dolar ya da elle yazın">
+        </label>
+        <label class="sg-field">Tutar (₺)
+          <input name="amount" type="number" step="any" min="0" inputmode="decimal" required>
+        </label>
+        <label class="sg-field">Litre
+          <input name="liters" type="number" step="any" min="0" inputmode="decimal" required>
+        </label>
+        <label class="sg-field sg-wide">Göstergedeki kilometre
+          <input name="odometer" type="number" step="1" min="0" inputmode="numeric" placeholder="Gerçek tüketim için yazın">
+        </label>
+        <p data-last-odometer-hint class="sg-hero__note sg-wide" style="margin:-6px 0 0;"></p>
+        <label class="sg-check sg-wide"><input name="fullTank" type="checkbox" checked> Depo doldu</label>
+        <button type="button" data-fuel-cancel class="sg-main sg-soft">Vazgeç</button>
+        <button type="submit" data-fuel-submit class="sg-main">Kaydet</button>
+      </form>
+      <div data-fuel-chart-box hidden>
+        <p class="sg-title">Litre fiyatı</p>
+        <div class="sg-card"><div style="position:relative; height:160px;"><canvas data-fuel-chart></canvas></div></div>
+      </div>
+      <div data-fuel-list></div>
+    </section>
 
-    <h3 style="margin:4px 0;">Bakım</h3>
-    <form data-odometer-form class="sda-card" style="display:grid; gap:8px; margin-bottom:12px;">
-      <p data-odometer-text class="sda-card__label" style="margin:0;"></p>
-      <div style="display:flex; gap:8px;">
-        <input name="km" type="number" step="1" min="1" required inputmode="numeric" placeholder="Göstergedeki kilometre" aria-label="Göstergedeki kilometre" style="padding:8px; flex:1; min-width:0;">
-        <button type="submit" class="sda-nav-btn" style="background:var(--sda-accent-soft);">Kaydet</button>
-      </div>
-    </form>
-    <form data-maintenance-form class="sda-card" style="display:grid; gap:8px; margin-bottom:16px;">
-      <select name="type" style="padding:8px;">
-        ${MAINTENANCE_TYPES.map((t) => `<option value="${t.value}">${t.label}</option>`).join('')}
-      </select>
-      <label class="sda-card__label"><span data-date-label>Son yapıldığı tarih</span>
-        <input name="lastDoneDate" type="date" style="padding:8px; width:100%; box-sizing:border-box;">
-      </label>
-      <div data-interval-fields style="display:grid; gap:8px;">
-      <input name="lastDoneKm" type="number" step="1" placeholder="Son yapılan km (opsiyonel)" style="padding:8px;">
-      <input name="intervalKm" type="number" step="1" placeholder="Aralık (km, opsiyonel)" style="padding:8px;">
-      <input name="intervalMonths" type="number" step="1" placeholder="Aralık (ay, opsiyonel)" style="padding:8px;">
-      </div>
-      <button type="submit" class="sda-nav-btn" style="background:var(--sda-accent-2-soft);">Ekle</button>
-    </form>
-    <button type="button" data-allow-notifications hidden class="sda-btn sda-btn--secondary" style="width:100%; margin-bottom:12px;">Hatırlatma bildirimlerine izin ver</button>
-    <div data-maintenance-list></div>
+    <section data-fuel-page="prices" hidden>
+      <button type="button" data-open-region-picker class="sg-main sg-soft">${iconMarkup('location', { size: 20 })} Başka il ya da ilçe seç</button>
+      <div data-fuel-price-list></div>
+    </section>
+
+    <section data-fuel-page="care" hidden>
+      <form data-odometer-form class="sg-hero">
+        <div data-odometer-text></div>
+        <div class="sg-inline" style="margin-top:14px;">
+          <input name="km" type="number" step="1" min="1" required inputmode="numeric" placeholder="Göstergedeki kilometre" aria-label="Göstergedeki kilometre">
+          <button type="submit" class="sg-main">Kaydet</button>
+        </div>
+      </form>
+      <button type="button" data-care-open class="sg-main">${iconMarkup('add', { size: 22 })} Bakım ekle</button>
+      <form data-maintenance-form hidden class="sg-card sg-form">
+        <h4 class="sg-wide">Bakım ekle</h4>
+        <label class="sg-field">Tür
+          <select name="type">${MAINTENANCE_TYPES.map((t) => `<option value="${t.value}">${t.label}</option>`).join('')}</select>
+        </label>
+        <label class="sg-field"><span data-date-label>Son yapıldığı tarih</span>
+          <input name="lastDoneDate" type="date">
+        </label>
+        <label class="sg-field" data-interval-field>Son yapılan km
+          <input name="lastDoneKm" type="number" step="1" inputmode="numeric" placeholder="İsteğe bağlı">
+        </label>
+        <label class="sg-field" data-interval-field>Kaç km'de bir
+          <input name="intervalKm" type="number" step="1" inputmode="numeric" placeholder="10000">
+        </label>
+        <label class="sg-field sg-wide" data-interval-field>Kaç ayda bir
+          <input name="intervalMonths" type="number" step="1" inputmode="numeric" placeholder="12">
+        </label>
+        <button type="button" data-care-cancel class="sg-main sg-soft">Vazgeç</button>
+        <button type="submit" class="sg-main">Ekle</button>
+      </form>
+      <button type="button" data-allow-notifications hidden class="sg-main sg-soft">Hatırlatma bildirimlerine izin ver</button>
+      <div data-maintenance-list></div>
+    </section>
   `;
 
+  container.querySelectorAll('[data-fuel-tab]').forEach((b) => b.addEventListener('click', () => showTab(container, b.dataset.fuelTab)));
   bindFuelForm(container);
   bindMaintenanceForm(container);
   bindOdometerForm(container);
@@ -164,7 +194,7 @@ function populateStationSelect(container) {
     const fuelType = fuelTypeSelect?.value ?? 'lpg';
     const eligible = withPrice.filter((s) => s[fuelType] != null);
     const chosen = select.selectedOptions[0]?.dataset.brand;
-    select.innerHTML = '<option value="">İstasyon seç (fiyat otomatik dolsun)...</option>'
+    select.innerHTML = '<option value="">Seçin</option>'
       + eligible.map((s, i) => `<option value="${i}" data-brand="${escapeHtml(s.dagitici)}">${escapeHtml(s.dagitici)} - ${s[fuelType]} ₺/L</option>`).join('');
     // Fiyatlar arka planda yenilenince kullanıcının seçtiği istasyon kaybolmasın.
     const again = chosen ? eligible.findIndex((s) => s.dagitici === chosen) : -1;
@@ -191,23 +221,17 @@ function populateStationSelect(container) {
     return station?.[fuelType] ?? null;
   };
 
-  // İKİ YÖNLÜ hesap: litre girilince tutar, TUTAR girilince de litre
-  // otomatik hesaplanır. Programatik `.value =` ataması 'input' olayını
-  // TETİKLEMEDİĞİ için (yalnızca kullanıcı yazınca tetiklenir) iki yönlü
-  // dinleyici sonsuz döngüye girmez - her biri yalnızca DİĞER alanı yazar.
-  const recalcAmountFromLiters = () => {
-    const pricePerLiter = currentPricePerLiter();
-    const liters = parseFloat(litersInput.value);
-    if (pricePerLiter && liters) {
-      amountInput.value = (pricePerLiter * liters).toFixed(2);
-    }
-  };
-
-  const recalcLitersFromAmount = () => {
-    const pricePerLiter = currentPricePerLiter();
-    const amount = parseFloat(amountInput.value);
-    if (pricePerLiter && amount) {
-      litersInput.value = (amount / pricePerLiter).toFixed(2);
+  // Birim fiyat + (tutar ya da litre) girilir, diğeri hesaplanır. Birim fiyat sonradan değişirse en son elle yazılan
+  // alan korunur, öbürü yenilenir. Kodla yapılan `.value =` ataması 'input' olayı doğurmaz, döngü olmaz.
+  const recalc = () => {
+    const price = currentPricePerLiter();
+    if (!price) return;
+    if (lastTypedField === 'amount') {
+      const amount = parseFloat(amountInput.value);
+      if (amount > 0) litersInput.value = (amount / price).toFixed(2);
+    } else {
+      const liters = parseFloat(litersInput.value);
+      if (liters > 0) amountInput.value = (price * liters).toFixed(2);
     }
   };
 
@@ -220,13 +244,23 @@ function populateStationSelect(container) {
     }
   } catch { /* önemsiz */ }
 
+  const syncPick = () => container.querySelectorAll('[data-fuel-pick-value]').forEach((b) => {
+    b.setAttribute('aria-pressed', String(b.dataset.fuelPickValue === fuelTypeSelect.value));
+  });
+  container.querySelectorAll('[data-fuel-pick-value]').forEach((b) => b.addEventListener('click', () => {
+    fuelTypeSelect.value = b.dataset.fuelPickValue;
+    fuelTypeSelect.dispatchEvent(new Event('change'));
+  }));
+  syncPick();
+
   fuelTypeSelect?.addEventListener('change', () => {
+    syncPick();
     try { localStorage.setItem(LAST_FUEL_KEY, fuelTypeSelect.value); } catch { /* önemsiz */ }
     eligibleStations = rebuildOptions();
     // Önceki yakıtın fiyatı alanda kalıp yeni yakıta uygulanmasın.
     const price = eligibleStations[Number(select.value)]?.[fuelTypeSelect.value];
     if (priceInput) priceInput.value = select.value !== '' && price != null ? price : '';
-    recalcAmountFromLiters();
+    recalc();
   });
   select.addEventListener('change', () => {
     // İstasyon seçilince birim fiyatı "Birim Fiyat" alanına da yazar - hem
@@ -235,16 +269,11 @@ function populateStationSelect(container) {
     const fuelType = fuelTypeSelect?.value ?? 'lpg';
     const fiyat = station?.[fuelType];
     if (priceInput && fiyat != null) priceInput.value = fiyat;
-    recalcAmountFromLiters();
+    recalc();
   });
-  priceInput?.addEventListener('input', recalcAmountFromLiters);
-  // Kayıt düzenlenirken litre ve tutar birbirini değiştirmez; birim fiyat ikisinden bulunur.
-  const syncPrice = () => {
-    const [liters, amount] = [parseFloat(litersInput.value), parseFloat(amountInput.value)];
-    if (priceInput && liters > 0 && amount > 0) priceInput.value = (amount / liters).toFixed(2);
-  };
-  litersInput.addEventListener('input', () => (editingPurchase ? syncPrice() : recalcAmountFromLiters()));
-  amountInput.addEventListener('input', () => (editingPurchase ? syncPrice() : recalcLitersFromAmount()));
+  priceInput?.addEventListener('input', recalc);
+  litersInput.addEventListener('input', () => { lastTypedField = 'liters'; recalc(); });
+  amountInput.addEventListener('input', () => { lastTypedField = 'amount'; recalc(); });
 
   // Harita/İstasyon ekranındaki "Yakıt Al" düğmesinden gelen bekleyen bir
   // seçim varsa (bkz. core/pending-fuel-selection.js), yakıt türünü ve
@@ -253,7 +282,9 @@ function populateStationSelect(container) {
   const applyPending = () => {
     const pending = consumePendingFuelSelection();
     if (!pending) return;
-    if (fuelTypeSelect && pending.fuelType) fuelTypeSelect.value = pending.fuelType;
+    showTab(container, 'fuel');
+    openFuelForm(container);
+    if (fuelTypeSelect && pending.fuelType) { fuelTypeSelect.value = pending.fuelType; syncPick(); }
     eligibleStations = rebuildOptions();
     const fuelType = fuelTypeSelect?.value ?? 'lpg';
     const wanted = pending.brand.toLocaleLowerCase('tr');
@@ -261,7 +292,7 @@ function populateStationSelect(container) {
     if (matchIndex === -1) return;
     select.value = String(matchIndex);
     if (priceInput) priceInput.value = eligibleStations[matchIndex][fuelType];
-    recalcAmountFromLiters();
+    recalc();
   };
   applyPending();
   onViewChange((view) => { if (view === 'fuel') applyPending(); });
@@ -283,7 +314,8 @@ function bindFuelForm(container) {
   const form = container.querySelector('[data-fuel-form]');
   if (!form) return;
   resetFuelForm(container);
-  container.querySelector('[data-fuel-cancel]').addEventListener('click', () => resetFuelForm(container));
+  container.querySelector('[data-fuel-cancel]').addEventListener('click', () => closeFuelForm(container));
+  container.querySelector('[data-fuel-open]').addEventListener('click', () => openFuelForm(container));
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -310,10 +342,13 @@ function bindFuelForm(container) {
       void renderMaintenanceSection(container);
     }
 
-    resetFuelForm(container);
+    closeFuelForm(container);
     await renderFuelSection(container);
   });
 }
+
+/** @type {'liters'|'amount'} Elle en son yazılan alan; öbürü hesaplanır. */
+let lastTypedField = 'liters';
 
 /** @type {import('../data/fuel-repository.js').FuelPurchase|null} Formda düzenlenen kayıt; null: yeni kayıt. */
 let editingPurchase = null;
@@ -333,9 +368,20 @@ function purchaseTime(date, existing) {
 
 function setFuelFormMode(container, purchase) {
   editingPurchase = purchase;
-  container.querySelector('[data-fuel-form-title]').hidden = !purchase;
-  container.querySelector('[data-fuel-cancel]').hidden = !purchase;
+  lastTypedField = 'liters';
+  container.querySelector('[data-fuel-form-title]').textContent = purchase ? 'Yakıt kaydını düzenle' : 'Yakıt ekle';
   container.querySelector('[data-fuel-submit]').textContent = purchase ? 'Güncelle' : 'Kaydet';
+}
+
+function openFuelForm(container) {
+  container.querySelector('[data-fuel-form]').hidden = false;
+  container.querySelector('[data-fuel-open]').hidden = true;
+}
+
+function closeFuelForm(container) {
+  resetFuelForm(container);
+  container.querySelector('[data-fuel-form]').hidden = true;
+  container.querySelector('[data-fuel-open]').hidden = false;
 }
 
 /** Formu yeni kayda hazırlar; seçili yakıt türü kalır, tarih bugündür. */
@@ -366,6 +412,7 @@ async function editFuelPurchase(container, id) {
   f.odometer.value = purchase.odometer_km ?? '';
   f.fullTank.checked = Boolean(purchase.full_tank);
   setFuelFormMode(container, purchase);
+  openFuelForm(container);
   container.querySelector('[data-fuel-form]').scrollIntoView({ block: 'start', behavior: 'smooth' });
 }
 
@@ -420,22 +467,35 @@ async function renderFuelSection(container) {
   if (!listEl) return;
 
   if (purchases.length === 0) {
-    listEl.innerHTML = '<p class="sda-card__label">Henüz yakıt kaydı yok.</p>';
+    listEl.innerHTML = '<div class="sg-list"><p class="sg-empty">Henüz yakıt kaydı yok. İlk alımınızı "Yakıt ekle" ile kaydedin.</p></div>';
     return;
   }
 
-  listEl.innerHTML = purchases.map((p) => `
-    <div class="sda-card" style="margin-bottom:8px; display:flex; align-items:center; gap:8px;">
-      <div style="flex:1; min-width:0;">
-      <p class="sda-card__label">${new Date(p.purchased_at).toLocaleDateString('tr-TR')}${FUEL_LABELS[p.fuel_type] ? ` · ${FUEL_LABELS[p.fuel_type]}` : ''}${p.odometer_km ? ` · ${Math.round(p.odometer_km).toLocaleString('tr-TR')} km` : ''}</p>
-      <p class="sda-card__value" style="font-size:1rem;">${p.liters.toFixed(1)} L · ${p.amount.toFixed(2)} ₺ · ${(p.amount / p.liters).toFixed(2)} ₺/L</p>
-      </div>
-      <div style="display:grid; gap:6px;">
-        <button type="button" data-edit-fuel="${p.id}" class="sda-btn sda-btn--secondary sda-btn--sm">Düzenle</button>
-        <button type="button" data-delete-fuel="${p.id}" class="sda-btn sda-btn--danger sda-btn--sm">Sil</button>
-      </div>
-    </div>
-  `).join('');
+  // Aylara göre gruplanır; başlıkta ayın toplamı.
+  const months = new Map();
+  for (const p of purchases) {
+    const key = new Date(p.purchased_at).toLocaleDateString('tr-TR', { month: 'long', year: 'numeric' });
+    if (!months.has(key)) months.set(key, []);
+    months.get(key).push(p);
+  }
+  listEl.innerHTML = [...months].map(([month, rows]) => `
+    <p class="sg-title">${month}<small>${trNumber(rows.reduce((t, p) => t + p.amount, 0), 0)} ₺ · ${trNumber(rows.reduce((t, p) => t + p.liters, 0), 1)} L</small></p>
+    <div class="sg-list">${rows.map((p) => `
+      <div class="sg-row">
+        <div class="sg-row__body">
+          <p class="sg-row__top"><span>${trNumber(p.amount, 2)} ₺</span><span>${trNumber(p.liters, 2)} L</span></p>
+          <p class="sg-row__sub">${new Date(p.purchased_at).toLocaleDateString('tr-TR', { day: 'numeric', month: 'long' })} · ${trNumber(p.amount / p.liters, 2)} ₺/L${p.odometer_km ? ` · ${trNumber(p.odometer_km, 0)} km` : ''}</p>
+          ${FUEL_LABELS[p.fuel_type] ? `<span class="sg-tag">${FUEL_LABELS[p.fuel_type]}</span>` : ''}${p.fuel_type && !p.full_tank ? ' <span class="sg-tag">Kısmi</span>' : ''}
+        </div>
+        <button type="button" class="sg-icon" data-edit-fuel="${p.id}" aria-label="Kaydı düzenle">${iconMarkup('edit', { size: 20 })}</button>
+        <button type="button" class="sg-icon sg-icon--danger" data-delete-fuel="${p.id}" aria-label="Kaydı sil">${iconMarkup('delete', { size: 20 })}</button>
+      </div>`).join('')}
+    </div>`).join('');
+}
+
+/** Türkçe biçimli sayı (1.234,50). */
+function trNumber(value, digits) {
+  return value.toLocaleString('tr-TR', { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 
 /**
@@ -446,9 +506,13 @@ function bindMaintenanceForm(container) {
   const syncFields = () => {
     const dated = form.elements.type.value in DATED_MONTHS;
     form.querySelector('[data-date-label]').textContent = dated ? 'Bitiş tarihi' : 'Son yapıldığı tarih';
-    form.querySelector('[data-interval-fields]').style.display = dated ? 'none' : 'grid';
+    form.querySelectorAll('[data-interval-field]').forEach((el) => { el.hidden = dated; });
     form.elements.lastDoneDate.required = dated;
   };
+  const openButton = container.querySelector('[data-care-open]');
+  const setOpen = (open) => { form.hidden = !open; openButton.hidden = open; };
+  openButton.addEventListener('click', () => setOpen(true));
+  container.querySelector('[data-care-cancel]').addEventListener('click', () => { form.reset(); syncFields(); setOpen(false); });
   form?.elements.type.addEventListener('change', syncFields);
   container.querySelector('[data-allow-notifications]')?.addEventListener('click', async (event) => {
     if (await requestNotificationPermission()) await syncReminders();
@@ -470,6 +534,7 @@ function bindMaintenanceForm(container) {
       });
       form.reset();
       syncFields();
+      setOpen(false);
       await afterMaintenanceChange(container);
       return;
     }
@@ -493,6 +558,8 @@ function bindMaintenanceForm(container) {
     });
 
     form.reset();
+    syncFields();
+    setOpen(false);
     await afterMaintenanceChange(container);
   });
 }
@@ -504,9 +571,10 @@ async function renderMaintenanceSection(container) {
   const [items, odometerKm] = await Promise.all([listMaintenanceItems(), getEstimatedOdometerKm()]);
   const odometerText = container.querySelector('[data-odometer-text]');
   if (odometerText) {
-    odometerText.textContent = odometerKm != null
-      ? `Tahmini kilometre: ${Math.round(odometerKm).toLocaleString('tr-TR')} km (kayıtlı yolculuklarla ilerler)`
-      : 'Bakıma kalan km hesaplansın diye aracın kilometresini bir kez girin.';
+    odometerText.innerHTML = `
+      <p class="sg-hero__label">Tahmini kilometre</p>
+      <p class="sg-hero__value">${odometerKm != null ? trNumber(Math.round(odometerKm), 0) : '—'} <small>km</small></p>
+      <p class="sg-hero__note">${odometerKm != null ? 'Kayıtlı yolculuklarla ilerler; ara sıra göstergeden düzeltin.' : 'Bakıma kalan km hesaplansın diye aracın kilometresini bir kez girin.'}</p>`;
   }
   const listEl = container.querySelector('[data-maintenance-list]');
   if (!listEl) return;
@@ -514,24 +582,33 @@ async function renderMaintenanceSection(container) {
   const allow = container.querySelector('[data-allow-notifications]');
   if (allow) allow.hidden = items.length === 0 || await hasNotificationPermission();
   if (items.length === 0) {
-    listEl.innerHTML = '<p class="sda-card__label">Henüz bakım kalemi yok.</p>';
+    listEl.innerHTML = '<div class="sg-list"><p class="sg-empty">Henüz bakım kaydı yok. Yağ, muayene ya da sigorta ekleyin; zamanı gelmeden haber verilir.</p></div>';
     return;
   }
 
   listEl.innerHTML = items.map((item) => {
     const status = getMaintenanceStatus(item, odometerKm);
+    const left = remainingShare(item, status);
     return `
-      <div class="sda-card" style="margin-bottom:8px; ${status.due ? 'border-color: var(--sda-danger);' : ''}">
-        <p class="sda-card__label">${escapeHtml(item.label)}</p>
-        <p class="sda-card__value" style="font-size:1rem; ${status.due ? 'color: var(--sda-danger);' : ''}">${maintenanceText(status)}</p>
-        ${getDueDate(item) ? `<p class="sda-card__label">Son gün: ${getDueDate(item).toLocaleDateString('tr-TR')}</p>` : ''}
-        <div style="display:flex; gap:8px; margin-top:8px;">
-          <button type="button" data-done-maintenance="${item.id}" class="sda-btn sda-btn--secondary sda-btn--sm">${item.type in DATED_MONTHS ? 'Bugün yenilendi' : 'Bugün yapıldı'}</button>
-          <button type="button" data-delete-maintenance="${item.id}" class="sda-btn sda-btn--danger sda-btn--sm">Sil</button>
+      <div class="sg-card">
+        <p class="sg-row__top"><span>${escapeHtml(item.label)}</span></p>
+        <p class="sg-row__sub" style="${status.due ? 'color:var(--sda-danger); font-weight:700;' : ''}">${maintenanceText(status)}${getDueDate(item) ? ` · Son gün ${getDueDate(item).toLocaleDateString('tr-TR')}` : ''}</p>
+        ${left === null ? '' : `<div class="sg-bar ${status.due ? 'is-due' : left < 0.15 ? 'is-near' : ''}"><i style="width:${status.due ? 100 : Math.round(left * 100)}%"></i></div>`}
+        <div class="sg-actions">
+          <button type="button" data-done-maintenance="${item.id}" class="sg-main sg-soft">${item.type in DATED_MONTHS ? 'Bugün yenilendi' : 'Bugün yapıldı'}</button>
+          <button type="button" data-delete-maintenance="${item.id}" class="sg-icon sg-icon--danger" aria-label="Bakımı sil">${iconMarkup('delete', { size: 20 })}</button>
         </div>
       </div>
     `;
   }).join('');
+}
+
+/** Bakım ömründen kalan oran (0-1): km ve süreden hangisi azsa. Hesaplanamıyorsa null. */
+function remainingShare(item, { kmRemaining, daysRemaining }) {
+  const shares = [];
+  if (kmRemaining !== null) shares.push(kmRemaining / item.interval_km);
+  if (daysRemaining !== null) shares.push(daysRemaining / (item.interval_months * 30.4));
+  return shares.length ? Math.min(1, Math.max(0, Math.min(...shares))) : null;
 }
 
 /** Kalemler değişince liste ve telefon bildirimleri birlikte yenilenir; ilk kalemde bildirim izni istenir. */
@@ -541,21 +618,21 @@ async function afterMaintenanceChange(container) {
   await syncReminders();
 }
 
-/** Depodan depoya gerçek tüketim, km maliyeti ve bu ayki harcama. */
+/** Üst kart: depodan depoya gerçek tüketim, km maliyeti ve bu ayki harcama. */
 function renderFuelStats(el, { consumption, costPerKm, monthAmount }) {
   if (!el) return;
-  const num = (v, digits) => v.toLocaleString('tr-TR', { minimumFractionDigits: digits, maximumFractionDigits: digits });
-  const rows = [
-    ...consumption.map((c) => [`Gerçek tüketim (${FUEL_LABELS[c.fuelType] ?? c.fuelType})`, `${num(c.average, 1)} L/100 km`, `Son depo: ${num(c.last, 1)}`]),
-    ...(costPerKm !== null ? [['Km başına yakıt', `${num(costPerKm, 2)} ₺`, '']] : []),
-    ...(monthAmount > 0 ? [['Bu ay yakıta', `${num(monthAmount, 0)} ₺`, '']] : []),
-  ];
-  const hint = consumption.length ? '' : '<p class="sda-card__label" style="margin:0;">Gerçek tüketim için depoyu iki kez doldurup her seferinde kilometreyi yazın.</p>';
-  el.innerHTML = rows.map(([label, value, note]) => `
-    <div style="display:flex; justify-content:space-between; align-items:baseline; gap:8px; margin-bottom:6px;">
-      <span style="font-size:.9rem;">${label}${note ? `<br><small style="color:var(--sda-text-muted);">${note}</small>` : ''}</span>
-      <strong style="white-space:nowrap;">${value}</strong>
-    </div>`).join('') + hint;
+  const [main, ...others] = [...consumption].sort((a, b) => b.km - a.km);
+  const fact = (label, value) => `<div class="sg-fact"><span>${label}</span><strong>${value}</strong></div>`;
+  el.innerHTML = `
+    <p class="sg-hero__label">Gerçek tüketim${main ? ` · ${FUEL_LABELS[main.fuelType] ?? main.fuelType}` : ''}</p>
+    <p class="sg-hero__value">${main ? trNumber(main.average, 1) : '—'} <small>L/100 km</small></p>
+    ${main ? '' : '<p class="sg-hero__note">Hesaplanması için depoyu iki kez doldurup her seferinde kilometreyi yazın.</p>'}
+    <div class="sg-facts">
+      ${fact('Bu ay', `${trNumber(monthAmount, 0)} ₺`)}
+      ${fact('Km başına', costPerKm === null ? '—' : `${trNumber(costPerKm, 2)} ₺`)}
+      ${fact('Son depo', main ? `${trNumber(main.last, 1)} L` : '—')}
+      ${others.map((c) => fact(FUEL_LABELS[c.fuelType] ?? c.fuelType, `${trNumber(c.average, 1)} L`)).join('')}
+    </div>`;
 }
 
 /** Göstergedeki gerçek km: bakım hesabının başlangıç noktası. */
@@ -584,7 +661,7 @@ function bindListActions(container) {
     if (deleteFuel) {
       if (!window.confirm('Bu yakıt kaydı silinsin mi?')) return;
       await deleteFuelPurchase(Number(deleteFuel));
-      if (editingPurchase?.id === Number(deleteFuel)) resetFuelForm(container);
+      if (editingPurchase?.id === Number(deleteFuel)) closeFuelForm(container);
       await renderFuelSection(container);
       return;
     }

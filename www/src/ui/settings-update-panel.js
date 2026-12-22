@@ -1,13 +1,13 @@
 /**
  * settings-update-panel.js
  * ---------------------------------------------------------------------------
- * Ayarlar ekranındaki "Uygulama Güncellemesi" bölümü + açılışta (12 saatte
- * bir) yeni sürüm bildirimi. Mantık core/app-updater.js'te.
+ * Ayarlar ekranındaki "Uygulama Güncellemesi" bölümü ve yeni sürüm çıkınca her
+ * ekranda görünen "Güncelle" çubuğu. Mantık core/app-updater.js'te.
  * ---------------------------------------------------------------------------
  */
 
-import { APP_BUILD, checkForUpdate, checkForUpdateIfDue, downloadAndInstall } from '../core/app-updater.js';
-import { openModal } from './components/modal.js';
+import { APP_BUILD, checkForUpdate, onUpdateInfo, startAutoUpdateChecks, downloadAndInstall } from '../core/app-updater.js';
+import { escapeHtml } from '../core/html.js';
 import { logError } from '../core/logger.js';
 
 /** @returns {string} Ayarlar HTML'ine eklenecek bölüm. */
@@ -42,20 +42,24 @@ export function bindUpdatePanel(container) {
 
   const setStatus = (text) => { if (statusEl) statusEl.textContent = text; };
 
+  const showInfo = (info) => {
+    pending = info.available ? info : null;
+    installButton.hidden = !info.available;
+    if (info.available) {
+      installButton.textContent = `#${info.build} sürümünü indir ve kur`;
+      setStatus(`Yeni sürüm var: #${info.build}${info.notes ? ` - ${info.notes.split('\n')[0]}` : ''}`);
+    } else {
+      setStatus(info.build ? 'Uygulama güncel.' : 'Henüz yayınlanmış bir sürüm bulunamadı.');
+    }
+  };
+  onUpdateInfo(showInfo);
+
   checkButton?.addEventListener('click', async () => {
     checkButton.disabled = true;
     installButton.hidden = true;
     setStatus('Denetleniyor...');
     try {
-      const info = await checkForUpdate();
-      if (info.available) {
-        pending = info;
-        installButton.hidden = false;
-        installButton.textContent = `#${info.build} sürümünü indir ve kur`;
-        setStatus(`Yeni sürüm var: #${info.build}${info.notes ? ` - ${info.notes.split('\n')[0]}` : ''}`);
-      } else {
-        setStatus(info.build ? 'Uygulama güncel.' : 'Henüz yayınlanmış bir sürüm bulunamadı.');
-      }
+      await checkForUpdate(); // sonucu showInfo gösterir
     } catch (error) {
       logError('settings-update-panel', 'Güncelleme denetimi başarısız', error);
       setStatus('Denetlenemedi. İnternet bağlantınızı kontrol edin.');
@@ -67,67 +71,57 @@ export function bindUpdatePanel(container) {
   installButton?.addEventListener('click', async () => {
     if (!pending) return;
     installButton.disabled = true;
-    progressEl.hidden = false;
-    barEl.style.width = '0%';
-    setStatus('İndiriliyor...');
-    try {
-      const result = await downloadAndInstall(pending, (percent) => {
-        barEl.style.width = `${percent}%`;
-        setStatus(`İndiriliyor... %${percent}`);
-      });
-      if (result.status === 'needs-permission') {
-        setStatus('Açılan ekranda "Bu kaynaktan izin ver"i açın, sonra geri dönüp tekrar basın.');
-      } else if (result.status === 'browser') {
-        setStatus('İndirme tarayıcıda başladı; bitince bildirimden dosyaya dokunup kurun.');
-      } else {
-        setStatus('Kurulum ekranı açıldı; "Güncelle"ye basın.');
-      }
-    } catch (error) {
-      logError('settings-update-panel', 'Güncelleme indirilemedi', error);
-      setStatus('İndirme başarısız oldu. Tekrar deneyin.');
-    } finally {
-      installButton.disabled = false;
-      progressEl.hidden = true;
-    }
+    await install(pending, (message, percent) => {
+      setStatus(message);
+      progressEl.hidden = percent === undefined;
+      barEl.style.width = `${percent ?? 0}%`;
+    });
+    installButton.disabled = false;
   });
 }
 
 /**
- * Açılışta (12 saatte bir) yeni sürüm denetler; varsa sade bir bildirim modalı açar.
+ * Otomatik denetimi başlatır; yeni sürüm bulununca her ekranda üst başlığın altında "Güncelle" düğmeli çubuk çıkar.
  */
 export function startUpdateAutoCheck() {
-  setTimeout(async () => {
-    const info = await checkForUpdateIfDue();
-    if (!info) return;
-    openModal({
-      title: 'Yeni sürüm var',
-      bodyHtml: `
-        <p style="margin:0 0 8px;">Smart Drive AI #${info.build} yayınlandı (yüklü: #${info.currentBuild}).</p>
-        ${info.notes ? `<p class="sda-card__label" style="margin:0 0 12px;">${info.notes.split('\n')[0]}</p>` : ''}
-        <div style="display:flex; gap:8px;">
-          <button type="button" data-update-later class="sda-nav-btn" style="flex:1;">Sonra</button>
-          <button type="button" data-update-now class="sda-btn sda-btn--primary" style="flex:1;">Şimdi Güncelle</button>
-        </div>
-        <p data-update-modal-status class="sda-card__label" style="min-height:1em; margin-top:8px;"></p>
-      `,
-      onMount: (body, { close }) => {
-        const status = body.querySelector('[data-update-modal-status]');
-        body.querySelector('[data-update-later]')?.addEventListener('click', close);
-        body.querySelector('[data-update-now]')?.addEventListener('click', async (event) => {
-          event.currentTarget.disabled = true;
-          try {
-            const result = await downloadAndInstall(info, (p) => { status.textContent = `İndiriliyor... %${p}`; });
-            status.textContent = result.status === 'needs-permission'
-              ? 'Açılan ekranda izin verip tekrar deneyin.'
-              : 'Kurulum ekranı açıldı.';
-          } catch (error) {
-            logError('settings-update-panel', 'Güncelleme indirilemedi', error);
-            status.textContent = 'İndirme başarısız oldu. Ayarlar > Uygulama Güncellemesi\'nden deneyin.';
-          } finally {
-            event.currentTarget.disabled = false;
-          }
-        });
-      },
+  let dismissedBuild = 0;
+  onUpdateInfo((info) => {
+    if (!info.available || info.build === dismissedBuild || document.querySelector('.sg-update')) return;
+    const bar = document.createElement('div');
+    bar.className = 'sg-update';
+    bar.setAttribute('role', 'status');
+    bar.innerHTML = `
+      <p>Yeni sürüm hazır: #${info.build}<small>${escapeHtml(info.notes.split('\n')[0])}</small></p>
+      <button type="button" data-update-now>Güncelle</button>
+      <button type="button" data-update-later aria-label="Şimdi değil">✕</button>`;
+    const text = bar.querySelector('small');
+    const button = bar.querySelector('[data-update-now]');
+    bar.querySelector('[data-update-later]').addEventListener('click', () => { dismissedBuild = info.build; bar.remove(); });
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      await install(info, (message, percent) => {
+        text.textContent = message;
+        button.textContent = percent === undefined ? 'Güncelle' : `%${percent}`;
+      });
+      button.disabled = false;
     });
-  }, 8000);
+    document.querySelector('#app-root > main')?.prepend(bar);
+  });
+  startAutoUpdateChecks();
+}
+
+/** İndirir ve kurulumu açar; durumu kısa metinle bildirir. Ayarlar paneli ve üst çubuk ortak kullanır. */
+async function install(info, report) {
+  report('İndiriliyor...', 0);
+  try {
+    const { status } = await downloadAndInstall(info, (percent) => report(`İndiriliyor... %${percent}`, percent));
+    report({
+      'needs-permission': 'Açılan ekranda "Bu kaynaktan izin ver"i açın, sonra geri dönüp tekrar basın.',
+      browser: 'İndirme tarayıcıda başladı; bitince bildirimden dosyaya dokunup kurun.',
+      'installer-opened': 'Kurulum ekranı açıldı; "Güncelle"ye basın.',
+    }[status]);
+  } catch (error) {
+    logError('settings-update-panel', 'Güncelleme indirilemedi', error);
+    report('İndirme başarısız oldu. Tekrar deneyin.');
+  }
 }

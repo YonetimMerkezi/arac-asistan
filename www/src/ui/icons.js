@@ -40,6 +40,7 @@ const ICON_MAP = {
   'arrow-down': 'arrow_downward',
   search: 'search',
   refresh: 'refresh',
+  back: 'arrow_back',
   download: 'download_for_offline',
 
   // Bağlantı / donanım

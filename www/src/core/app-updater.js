@@ -13,15 +13,13 @@
 
 import { registerPlugin } from '@capacitor/core';
 import { Browser } from '@capacitor/browser';
-import { Preferences } from '@capacitor/preferences';
 import { logInfo, logWarn } from './logger.js';
 
 const AppUpdate = registerPlugin('AppUpdate');
 
 const RELEASES_URL = 'https://api.github.com/repos/YonetimMerkezi/arac-asistan/releases/latest';
 const DOWNLOAD_PREFIX = 'https://github.com/YonetimMerkezi/arac-asistan/releases/download/';
-const LAST_CHECK_KEY = 'sda_update_last_check';
-const AUTO_CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000;
+const AUTO_CHECK_INTERVAL_MS = 15 * 60 * 1000;
 const CHECK_TIMEOUT_MS = 10000;
 
 /** Bu APK'nın derleme numarası (CI: GitHub çalıştırma numarası; yerel derlemede 0). */
@@ -67,9 +65,7 @@ export async function checkForUpdate() {
   const build = match ? Number(match[1]) : 0;
   const safeUrl = url && url.startsWith(DOWNLOAD_PREFIX) ? url : null;
 
-  try { await Preferences.set({ key: LAST_CHECK_KEY, value: String(Date.now()) }); } catch { /* önemsiz */ }
-
-  return {
+  latest = {
     available: Boolean(safeUrl) && build > APP_BUILD,
     build,
     url: safeUrl,
@@ -77,22 +73,41 @@ export async function checkForUpdate() {
     publishedAt: release.published_at ?? null,
     currentBuild: APP_BUILD,
   };
+  listeners.forEach((listener) => listener(latest));
+  return latest;
 }
 
-/**
- * Son otomatik denetimden bu yana yeterli süre geçtiyse denetler.
- * @returns {Promise<UpdateInfo|null>} Yeni sürüm varsa bilgisi, yoksa/atlandıysa null.
- */
-export async function checkForUpdateIfDue() {
-  try {
-    const { value } = await Preferences.get({ key: LAST_CHECK_KEY });
-    if (value && Date.now() - Number(value) < AUTO_CHECK_INTERVAL_MS) return null;
-    const info = await checkForUpdate();
-    return info.available ? info : null;
-  } catch (error) {
-    logWarn('app-updater', 'Otomatik güncelleme denetimi başarısız', error);
-    return null;
-  }
+/** @type {UpdateInfo|null} Son denetimin sonucu. */
+let latest = null;
+/** @type {Set<(info: UpdateInfo) => void>} */
+const listeners = new Set();
+
+/** Her denetim sonucunda (elle ya da otomatik) çağrılır; bilinen sonuç varsa hemen de bildirilir. */
+export function onUpdateInfo(callback) {
+  listeners.add(callback);
+  if (latest) callback(latest);
+  return () => listeners.delete(callback);
+}
+
+let lastAutoCheckAt = 0;
+
+/** Otomatik denetim: açılışta, uygulama her öne geldiğinde ve açık kaldıkça; en sık 15 dakikada bir. */
+export function startAutoUpdateChecks() {
+  const run = async () => {
+    if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+    if (latest?.available || Date.now() - lastAutoCheckAt < AUTO_CHECK_INTERVAL_MS) return;
+    lastAutoCheckAt = Date.now();
+    try {
+      await checkForUpdate();
+    } catch (error) {
+      lastAutoCheckAt = Date.now() - AUTO_CHECK_INTERVAL_MS + 60000; // bir dakika sonra yeniden denenebilir
+      logWarn('app-updater', 'Otomatik güncelleme denetimi başarısız', error);
+    }
+  };
+  setTimeout(run, 4000);
+  setInterval(run, 60000);
+  document.addEventListener('visibilitychange', run);
+  window.addEventListener('online', run);
 }
 
 /**

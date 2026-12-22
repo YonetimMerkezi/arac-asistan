@@ -105,13 +105,8 @@
   }
   .sda-dash-dot[aria-current='true']::after { background: var(--sda-accent); }
 
-  /* --- Yolculuk: liste iki sütun --- */
-  [data-trip-list] {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-  }
-  [data-trip-list] > .sda-card { margin-bottom: 0 !important; }
+  /* --- Yolculuk: günler iki sütun --- */
+  [data-trip-list] { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; align-items: start; }
 
   /* --- Ayarlar: iki sütun, sütunlar bağımsız akar (CSS columns bölümleri boş bırakıyordu) --- */
   [data-view='settings']:not([hidden]) {
