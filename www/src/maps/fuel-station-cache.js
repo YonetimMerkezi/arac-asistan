@@ -11,6 +11,7 @@ import { onPosition, getLastPosition } from '../core/gps-tracker.js';
 import { findNearbyPlaces } from './poi-search.js';
 import { reverseGeocodeIlIlce } from './reverse-geocode.js';
 import { getFuelPrices } from './fuel-price-service.js';
+import { applyStationEdits, onStationEditsChange } from './station-brand-store.js';
 import { Preferences } from '@capacitor/preferences';
 import { logInfo, logWarn } from '../core/logger.js';
 
@@ -43,6 +44,7 @@ function regionKey(location) {
 
 export function initFuelStationCache() {
   void yukleDiskten();
+  onStationEditsChange(notify); // istasyon ekleme/kaldırma/marka değişikliği tüm ekranlara hemen yansır
 
   const last = getLastPosition();
   if (last) void refresh(last.latitude, last.longitude);
@@ -109,7 +111,11 @@ export function getFuelStationCache() {
   if (!current) return { ...cache, stations: [...(cache.stations ?? [])] };
   return {
     ...cache,
-    stations: normalizeStationsForPosition(cache.stations ?? [], current.latitude, current.longitude),
+    // Önbellekte kaynak verisi HAM durur; kullanıcının düzenlemeleri okunurken uygulanır (geri almak hemen çalışsın diye).
+    stations: applyStationEdits(
+      normalizeStationsForPosition(cache.stations ?? [], current.latitude, current.longitude),
+      current.latitude, current.longitude, STATION_SEARCH_RADIUS_KM,
+    ),
   };
 }
 
@@ -166,7 +172,7 @@ async function refresh(lat, lon, forceRefresh = false) {
 
     // Kullanıcının istediği gerçek arama menzili: doğrudan 25 km.
     // İstasyonlar tek kaynağa bağlı kalmasın: OSM (Overpass/Photon/Nominatim) + TomTom birleştirilir, tekrarlar atılır.
-    const stationsPromise = findNearbyPlaces('fuel', lat, lon, STATION_SEARCH_RADIUS_M)
+    const stationsPromise = findNearbyPlaces('fuel', lat, lon, STATION_SEARCH_RADIUS_M, { raw: true })
       .then((stations) => normalizeStationsForPosition(stations, lat, lon));
 
     const pricesPromise = geocodePromise.then((location) => (
@@ -238,23 +244,7 @@ function normalizeStationsForPosition(stations, lat, lon) {
       return { ...station, lat: stationLat, lon: stationLon, distanceKm };
     })
     .filter(Boolean)
-    .sort((a, b) => a.distanceKm - b.distanceKm)
-    .reduce(dedupeStation, []);
-}
-
-/** Aynı istasyonun farklı kaynaklardan (OSM/TomTom) gelen kopyaları: 60 m içinde veya 150 m içinde adı örtüşenler tek kayıt olur; markası/OSM etiketi olan korunur. */
-function dedupeStation(list, st) {
-  const norm = (t) => String(t ?? '').toLocaleLowerCase('tr').replace(/[^a-z0-9ğüşıöç]/g, '');
-  const idx = list.findIndex((m) => {
-    const d = haversineKm(m.lat, m.lon, st.lat, st.lon);
-    if (d < 0.06) return true;
-    const a = norm(m.name); const b = norm(st.name);
-    return d < 0.15 && a.length > 2 && b.length > 2 && (a.includes(b) || b.includes(a));
-  });
-  if (idx === -1) { list.push(st); return list; }
-  const rank = (x) => (x.brand ? 2 : 0) + (x.source === 'overpass' || x.source === undefined ? 1 : 0);
-  if (rank(st) > rank(list[idx])) list[idx] = st;
-  return list;
+    .sort((a, b) => a.distanceKm - b.distanceKm);
 }
 
 function haversineKm(lat1, lon1, lat2, lon2) {

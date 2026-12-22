@@ -27,8 +27,8 @@ import {
 } from '../maps/google-map-tiles.js';
 import { findNearbyPlaces, findNearbyPoi } from '../maps/poi-search.js';
 import { reverseGeocodeIlIlce } from '../maps/reverse-geocode.js';
-import { resolveStationBrand, openStationModal, effectiveStationPrice } from './navigation-fuel-panel.js';
-import { brandMarkerMarkup } from './components/brand-badge.js';
+import { resolveStationBrand, openStationModal, effectiveStationPrice, stationBrandOptions } from './navigation-fuel-panel.js';
+import { brandMarkerMarkup, brandBadgeMarkup } from './components/brand-badge.js';
 import { getDrivingRoute } from '../maps/route-service.js';
 import { onPosition, getLastPosition, getStoredPosition } from '../core/gps-tracker.js';
 import { preloadLimitsAround, findLimitAt, routeLimitAt, signsAlongRoute, defaultLimitForRoadClass } from '../maps/speed-limit-service.js';
@@ -40,6 +40,7 @@ import { onViewChange } from '../core/view-router.js';
 import { openGoogleMapsNavigation } from '../core/app-launcher.js';
 import { getFavoriteLocation, setFavoriteLocation, listFavoriteLocations, removeFavoriteLocation, onFavoritesChange } from '../maps/favorites-store.js';
 import { getFuelStationCache, onFuelStationCacheUpdate, forceRefreshFuelStationCache } from '../maps/fuel-station-cache.js';
+import { assignBrand, addStation, removeStation, restoreStation, getRemovedStationNear, getEditedStationPoints, onStationEditsChange, applyStationEdits } from '../maps/station-brand-store.js';
 import { matchStationByName, resolveLpgPrice, getFuelPrices } from '../maps/fuel-price-service.js';
 import { speak, clearSpeechQueue } from '../voice/tts.js';
 import { logInfo, logWarn } from '../core/logger.js';
@@ -342,6 +343,11 @@ function injectCss() {
 #ndv-pin-card button{flex:1 1 28%;padding:9px 4px;border:0;border-radius:9px;font-size:12px;font-weight:800;background:#2b3442;color:#fff}
 #ndv-pin-card button.go{background:#FF8A3D;color:#1b1206}
 #ndv-pin-card button.x{flex:0 0 38px}
+#ndv-pin-card{max-height:calc(100% - 20px);box-sizing:border-box;overflow-y:auto}
+.ndv-brands{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:6px;max-height:min(260px,40vh);overflow-y:auto}
+#ndv-pin-card .ndv-brands button{display:flex;align-items:center;gap:7px;min-width:0;padding:7px 8px;text-align:left}
+#ndv-pin-card .ndv-brands button.on{outline:2px solid #FF8A3D;outline-offset:-2px}
+.ndv-brands span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #ndv-suggestions .ndv-del{flex:0 0 auto;padding:6px 10px;margin:-6px -6px -6px 0;font-size:16px;color:#8992a3}
 #ndv-sat-btn.active{outline:3px solid #3b9bff}
 #ndv-voice-btn.off{opacity:.55}
@@ -415,10 +421,11 @@ function injectCss() {
 /* Yatay sürüş: dönüş kartı küçük, yarı saydam ve hız rozetlerinin YANINDA; harita görünür kalır. */
 @media(orientation:landscape) and (max-height:520px){
 #ndv-root #ndv-top-info{left:max(10px,env(safe-area-inset-left))}
-#ndv-root #ndv-turn-card{left:calc(max(10px,env(safe-area-inset-left)) + 140px);right:auto;top:max(10px,env(safe-area-inset-top));width:min(300px,38vw);padding:6px 10px;gap:9px;border-radius:13px;background:#0e1118b8;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+/* Sağ kenarı ekran ortasındaki yolun soluna kadar gelir: rota çizgisi hiç örtülmez. */
+#ndv-root #ndv-turn-card,#ndv-root.ndv-fullscreen #ndv-turn-card{left:calc(max(10px,env(safe-area-inset-left)) + 136px);right:auto;top:max(10px,env(safe-area-inset-top));width:max-content;box-sizing:border-box;max-width:max(170px,calc(50% - max(10px,env(safe-area-inset-left)) - 136px - 26px));padding:6px 10px;gap:9px;border-radius:13px;background:#0e1118b8;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
 #ndv-root #ndv-turn-arrow{width:36px;height:36px;flex-basis:36px;font-size:23px;border-radius:10px}
 #ndv-root .ndv-turn-text strong{font-size:17px}
-#ndv-root .ndv-turn-text span{font-size:11px}
+#ndv-root .ndv-turn-text span{font-size:12px;line-height:1.2;white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 #ndv-root .ndv-turn-text small{display:none}
 }
 #ndv-suggestions .ndv-sug b{display:block;font-size:13px}
@@ -623,7 +630,7 @@ function initMap(lat, lon) {
 
   const hideLoading = () => el('ndv-loading')?.classList.add('hidden');
   S.map.on('load', () => { S.ready = true; addRouteLayers(); applyMapType(); hideLoading(); refreshFavorites(); });
-  S.map.on('style.load', () => { addRouteLayers(); applyMapType(); restoreOverlays(); });
+  S.map.on('style.load', () => { S.poiFilters = null; hideEditedFuelIcons(); addRouteLayers(); applyMapType(); restoreOverlays(); });
   S.map.on('error', (event) => {
     const status = event?.error?.status;
     if (event?.sourceId === 'gmap') { onGoogleTileError(status); return; }
@@ -755,7 +762,9 @@ function setFollow(value) {
 }
 
 async function onMapClick(event) {
-  if (!S.pendingFavorite) { if (S.navActive) return;
+  if (!S.pendingFavorite) {
+    // Sürüşte boş yere dokunmak yalnızca benzinlikler açıkken iş görür: eksik istasyon eklenir.
+    if (S.navActive) { if (S.fuelOn) showAddStation(event.lngLat.lat, event.lngLat.lng); return; }
     // Bir etikete (mekân adı) dokunulduysa onun adı ve konumu alınır
     let hit = null;
     try {
@@ -802,11 +811,19 @@ async function loadFuelData() {
   if (!pos) return;
   void forceRefreshFuelStationCache();
   try {
-    const stations = await findNearbyPoi('fuel', pos.latitude, pos.longitude, 25000);
+    const stations = await findNearbyPoi('fuel', pos.latitude, pos.longitude, 25000, { raw: true });
     const loc = await reverseGeocodeIlIlce(pos.latitude, pos.longitude).catch(() => null);
     const prices = loc ? await getFuelPrices(loc.il, loc.ilce, pos.longitude).catch(() => []) : [];
     S.fuelData = { stations, prices, location: loc };
   } catch (error) { logWarn('navigation', 'Benzinlikler alınamadı', error); }
+}
+
+/** Gösterilecek istasyonlar: önbellek, o boşsa canlı aramanın sonucu; kullanıcının düzenlemeleri uygulanmış hâlde. */
+function currentStations() {
+  const cached = getFuelStationCache().stations ?? [];
+  if (cached.length) return cached;
+  const pos = S.lastPos || getLastPosition();
+  return pos ? applyStationEdits(S.fuelData?.stations ?? [], pos.latitude, pos.longitude, 25) : [];
 }
 
 /** Marka renkli/logolu iğne işaretçiler (Harita sekmesiyle aynı görünüm) + üstünde benzin/LPG fiyatı. */
@@ -814,7 +831,7 @@ function renderFuelMarkers() {
   clearFuelMarkers();
   if (!S.fuelOn || !S.map) return;
   const cache = getFuelStationCache();
-  const data = (cache.stations ?? []).length ? { stations: cache.stations, prices: cache.prices ?? [] } : (S.fuelData ?? { stations: [], prices: [] });
+  const data = { stations: currentStations(), prices: ((cache.stations ?? []).length ? cache.prices : S.fuelData?.prices) ?? [] };
   const { prices } = data;
   const stations = data.stations
     .slice().sort((a, b) => (a.distanceKm ?? 0) - (b.distanceKm ?? 0)).slice(0, 60);
@@ -853,12 +870,72 @@ function toggleFuel() {
   } else { clearFuelMarkers(); closePin(); }
 }
 
+/**
+ * Haritanın kendi (vektör karodaki) benzinlik simgeleri değiştirilemez: kullanıcının kaldırdığı ya da
+ * düzelttiği istasyonların noktasındaki simgeler süzgeçle gizlenir, eski ad/simge görünmeye devam etmez.
+ */
+function hideEditedFuelIcons() {
+  const map = S.map;
+  if (!map?.getStyle?.()) return;
+  const points = getEditedStationPoints();
+  for (const layer of map.getStyle().layers) {
+    if (layer['source-layer'] !== 'poi' || layer.id === 'poi_transit') continue;
+    const base = (S.poiFilters ??= new Map()).get(layer.id) ?? layer.filter ?? null;
+    S.poiFilters.set(layer.id, base);
+    const keep = ['any', ['!=', ['get', 'class'], 'fuel'], ['all', ...points.map((p) => ['>', ['distance', { type: 'Point', coordinates: [p.lon, p.lat] }], p.radiusM])]];
+    try { map.setFilter(layer.id, points.length ? (base ? ['all', base, keep] : keep) : base); } catch (error) { logWarn('navigation', 'Harita simgeleri süzülemedi', error); }
+  }
+}
+
+/** Kartta marka seçtirir: rozetli büyük düğmeler + listede olmayan marka için yazı kutusu. */
+function showBrandPicker(title, current, onPick) {
+  const card = el('ndv-pin-card');
+  if (!card) return;
+  const brands = stationBrandOptions(fuelContext().prices);
+  card.innerHTML = `<div class="ndv-pin-row" style="flex-wrap:nowrap;align-items:center"><b style="flex:1;font-size:14px">${escapeHtml(title)}</b><button class="x" data-close="1" type="button" aria-label="Kapat">×</button></div>
+    <div class="ndv-brands">${brands.map((b, i) => `<button type="button" data-brand="${i}"${b === current ? ' class="on"' : ''}>${brandBadgeMarkup(b, { size: 26 })}<span>${escapeHtml(b)}</span></button>`).join('')}</div>
+    <div class="ndv-pin-row" style="flex-wrap:nowrap"><input id="ndv-brand-custom" type="text" placeholder="Listede yoksa markayı yaz" aria-label="Marka adı"><button class="go" data-custom="1" type="button" style="flex:0 0 84px">Kaydet</button></div>`;
+  show('ndv-pin-card', 'flex');
+  card.onclick = (e) => {
+    const btn = e.target?.closest?.('button');
+    if (!btn) return;
+    if (btn.dataset.close) { closePin(); return; }
+    const brand = btn.dataset.custom ? el('ndv-brand-custom')?.value.replace(/[<>"'&]/g, '').trim().slice(0, 40) : brands[Number(btn.dataset.brand)];
+    if (brand) void onPick(brand);
+  };
+}
+
+/** Haritada olmayan istasyonu dokunulan noktaya ekler. */
+function showAddStation(lat, lon) {
+  showBrandPicker('Buraya istasyon ekle: markası?', null, async (brand) => {
+    await addStation({ lat, lon, brand });
+    closePin();
+    if (!S.fuelOn) toggleFuel();
+    banner(`${brand} istasyonu eklendi.`, 3000);
+  });
+}
+
+/** İstasyonu kaldırır; yanlış dokunuş için 10 sn "Geri al" sunar. */
+async function removeStationWithUndo(st, name) {
+  const undo = await removeStation(st);
+  const card = el('ndv-pin-card');
+  if (!card) return;
+  const seq = (S.pinSeq = (S.pinSeq || 0) + 1);
+  card.innerHTML = `<b style="font-size:14px">${escapeHtml(name)} kaldırıldı</b><div class="ndv-pin-row"><button class="go" data-undo="1" type="button">Geri al</button><button class="x" data-close="1" type="button" aria-label="Kapat">×</button></div>`;
+  show('ndv-pin-card', 'flex');
+  card.onclick = async (e) => {
+    if (e.target?.dataset?.undo) { await undo(); closePin(); }
+    else if (e.target?.dataset?.close) closePin();
+  };
+  setTimeout(() => { if (seq === S.pinSeq && card.querySelector('[data-undo]')) closePin(); }, 10000);
+}
+
 function fuelContext() {
   const cache = getFuelStationCache();
   return {
     prices: (cache.prices?.length ? cache.prices : S.fuelData?.prices) ?? [],
     location: cache.location ?? S.fuelData?.location ?? null,
-    stations: (cache.stations ?? []).length ? cache.stations : (S.fuelData?.stations ?? []),
+    stations: currentStations(),
   };
 }
 
@@ -871,7 +948,7 @@ async function openFuelAt(lat, lon, name) {
   stations.forEach((st) => { const d = haversineM(lat, lon, st.lat, st.lon); if (d < bestD) { bestD = d; best = st; } });
   if (!best) { void dropPin(lat, lon, name || 'Benzinlik'); return; }
   const brand = resolveStationBrand(best, prices);
-  showFuelCard(best, matchStationByName(prices, brand || best.name), brand);
+  showFuelCard(best, brand ? matchStationByName(prices, brand) : null, brand);
 }
 
 function showFuelCard(st, price, resolvedBrand = '') {
@@ -883,11 +960,15 @@ function showFuelCard(st, price, resolvedBrand = '') {
   const row = (label, v) => `<div style="flex:1;text-align:center;background:#1b212c;border-radius:9px;padding:6px 2px"><small>${label}</small><div style="font-size:15px;font-weight:900">${fmtPrice(v)}</div></div>`;
   card.innerHTML = `<b style="font-size:14px">${escapeHtml(name)}</b><small>${escapeHtml([brand, st.distanceKm != null ? formatKm(st.distanceKm) : ''].filter(Boolean).join(' · '))}</small>
     ${eff.hasAny ? `<div class="ndv-pin-row">${row('Benzin', eff.benzin)}${row('Motorin', eff.motorin)}${row('LPG', eff.lpg)}</div><small>${eff.manual ? '✎ Elle girdiğin fiyat.' : `Fiyat, markanın il/ilçe liste fiyatıdır${eff.tarih ? ` · ${escapeHtml(eff.tarih)}` : ''}; istasyonda küçük fark olabilir. Yanlışsa ✎ ile düzelt.`}</small>` : '<small>Bu istasyon için fiyat bulunamadı. ✎ ile kendin girebilirsin.</small>'}
-    <div class="ndv-pin-row"><button class="go" data-pin="route" type="button">Rota</button><button data-pin="stop" type="button">＋ Durak</button><button data-pin="detail" type="button">✎ Fiyat / Detay</button><button data-pin="fav" type="button">★ Favori</button><button class="x" data-pin="close" type="button" aria-label="Kapat">×</button></div>`;
+    <div class="ndv-pin-row"><button class="go" data-pin="route" type="button">Rota</button><button data-pin="stop" type="button">＋ Durak</button><button data-pin="detail" type="button">✎ Fiyat / Detay</button><button data-pin="fav" type="button">★ Favori</button><button data-pin="brand" type="button">⛽ Marka yanlış</button><button data-pin="gone" type="button">🗑 İstasyon yok</button><button class="x" data-pin="close" type="button" aria-label="Kapat">×</button></div>`;
   show('ndv-pin-card', 'flex');
   card.onclick = async (e) => {
     const action = e.target?.dataset?.pin;
     if (action === 'close') closePin();
+    else if (action === 'gone') await removeStationWithUndo(st, name);
+    else if (action === 'brand') {
+      showBrandPicker('Doğru markayı seç', brand, async (picked) => { await assignBrand(st, picked); closePin(); banner(`Marka ${picked} olarak kaydedildi.`, 3000); });
+    }
     else if (action === 'stop') { addStop({ lat: st.lat, lon: st.lon, title: name }); closePin(); }
     else if (action === 'detail') { const c = fuelContext(); openStationModal({ poi: st, prices: c.prices, location: c.location, onSaved: () => { if (S.fuelOn) renderFuelMarkers(); closePin(); } }); }
     else if (action === 'route') { closePin(); await routeTo({ lat: st.lat, lon: st.lon, label: name }); }
@@ -914,14 +995,17 @@ async function dropPin(lat, lon, knownName = '') {
   const card = el('ndv-pin-card');
   if (!card) return;
   const seq = (S.pinSeq = (S.pinSeq || 0) + 1);
+  const removed = getRemovedStationNear(lat, lon);
   card.innerHTML = `<input id="ndv-pin-name" type="text" value="${escapeHtml(knownName || 'Seçilen nokta')}" aria-label="Yer adı"><small id="ndv-pin-addr">Adres aranıyor…</small>
-    <div class="ndv-pin-row"><button class="go" data-pin="route" type="button">Rota</button><button data-pin="stop" type="button">＋ Durak</button><button data-pin="via" type="button">↪ Üzerinden geç</button><button data-pin="fav" type="button">★ Favori</button><button data-pin="home" type="button">⌂ Ev</button><button data-pin="work" type="button">▣ İş</button><button class="x" data-pin="close" type="button" aria-label="Kapat">×</button></div>`;
+    <div class="ndv-pin-row"><button class="go" data-pin="route" type="button">Rota</button><button data-pin="stop" type="button">＋ Durak</button><button data-pin="via" type="button">↪ Üzerinden geç</button><button data-pin="fav" type="button">★ Favori</button><button data-pin="home" type="button">⌂ Ev</button><button data-pin="work" type="button">▣ İş</button>${removed ? '<button data-pin="restore" type="button">↺ Kaldırılan istasyonu geri getir</button>' : ''}<button data-pin="station" type="button">⛽ İstasyon ekle</button><button class="x" data-pin="close" type="button" aria-label="Kapat">×</button></div>`;
   show('ndv-pin-card', 'flex');
   card.onclick = async (e) => {
     const action = e.target?.dataset?.pin;
     if (!action) return;
     const name = el('ndv-pin-name')?.value.trim() || 'Seçilen nokta';
     if (action === 'close') { closePin(); return; }
+    if (action === 'station') { showAddStation(lat, lon); return; }
+    if (action === 'restore') { closePin(); await restoreStation(removed); banner('İstasyon geri getirildi.', 3000); return; }
     if (action === 'route') { closePin(); await routeTo({ lat, lon, label: name }); return; }
     if (action === 'stop') { addStop({ lat, lon, title: name }); closePin(); return; }
     if (action === 'via') { addStop({ lat, lon, title: name }, true); closePin(); return; }
@@ -2036,6 +2120,7 @@ function bindEvents() {
   el('ndv-base-btn')?.classList.toggle('active', getPreferredMapBase() !== 'osm');
   el('ndv-fuel-btn')?.addEventListener('click', toggleFuel);
   onFuelStationCacheUpdate(() => { if (S.fuelOn) renderFuelMarkers(); });
+  onStationEditsChange(hideEditedFuelIcons);
   el('ndv-voice-btn')?.addEventListener('click', () => {
     S.voice = !S.voice;
     el('ndv-voice-btn')?.classList.toggle('off', !S.voice);

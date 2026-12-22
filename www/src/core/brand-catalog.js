@@ -68,7 +68,7 @@ export function resolveBrandVisual(rawName) {
   const exact = BRAND_CATALOG.find((b) => b.key === needle);
   if (exact) return exact;
 
-  const partial = BRAND_CATALOG.find((b) => needle.includes(b.key) || b.key.includes(needle));
+  const partial = BRAND_CATALOG.find((b) => nameHasBrand(rawName, b.label));
   return partial ?? { ...UNKNOWN_BRAND_VISUAL, label: rawName };
 }
 
@@ -82,6 +82,29 @@ export function resolveBrandVisual(rawName) {
  */
 export function normalizeBrandKey(text) {
   return normalize(text);
+}
+
+const FOLD = { ı: 'i', ğ: 'g', ü: 'u', ş: 's', ö: 'o', ç: 'c', â: 'a', î: 'i' };
+const foldWords = (text) => String(text ?? '').toLocaleLowerCase('tr').replace(/i̇/g, 'i').replace(/[ığüşöçâî]/g, (c) => FOLD[c]).split(/[^a-z0-9]+/).filter(Boolean);
+
+/**
+ * Bir ad içinde marka TAM KELİME olarak geçiyor mu? ("Opet Merkez" -> Opet; "Petrol" -> Petrol Ofisi DEĞİL;
+ * "Bingöl Petrol" -> Go DEĞİL). Uzun markalarda bitişik ek kabul edilir ("TotalEnergies" -> Total).
+ * @param {string|null|undefined} name
+ * @param {string} brand
+ * @returns {boolean}
+ */
+export function nameHasBrand(name, brand) {
+  const words = foldWords(name);
+  const key = foldWords(brand).join('');
+  if (!key) return false;
+  if (key === 'enerji') return words[0] === key; // şirket adlarında sık geçen sıradan kelime
+  return words.some((word, i) => {
+    if (key.length >= 5 && word.startsWith(key)) return true;
+    let run = '';
+    for (let j = i; j < words.length && run.length < key.length; j++) run += words[j];
+    return run === key;
+  });
 }
 
 /**

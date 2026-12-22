@@ -18,11 +18,12 @@ import L from 'leaflet';
 import { matchStationByName, getProvinceFuelPrices, getLpgProvider, resolveLpgPrice, getPriceFreshness } from '../maps/fuel-price-service.js';
 import { getFuelStationCache, forceRefreshFuelStationCache } from '../maps/fuel-station-cache.js';
 import { isFavoriteBrand, toggleFavoriteBrand } from '../core/favorite-brands-store.js';
-import { getAssignedBrand, assignBrand, assignLpgProvider, getStationPrice, setStationPrice } from '../maps/station-brand-store.js';
+import { getAssignedBrand, assignBrand, removeStation, assignLpgProvider, getStationPrice, setStationPrice } from '../maps/station-brand-store.js';
 import { setPendingFuelSelection } from '../core/pending-fuel-selection.js';
 import { navigateTo } from '../core/view-router.js';
 import { brandBadgeMarkup, brandMarkerMarkup, brandColor } from './components/brand-badge.js';
-import { openModal } from './components/modal.js';
+import { BRAND_CATALOG, nameHasBrand, resolveBrandVisual, normalizeBrandKey } from '../core/brand-catalog.js';
+import { openModal, closeModal } from './components/modal.js';
 import { iconMarkup } from './icons.js';
 
 /** @type {string[]} "LPG Sağlayıcı" açılır menüsünde sunulan yaygın seçenekler - liste dışı bir sağlayıcı için "Diğer..." seçilip elle yazılabilir. */
@@ -215,10 +216,23 @@ function lpgProviderOptionsHtml(brand) {
  * @returns {string|null}
  */
 export function resolveStationBrand(poi, prices) {
-  const manual = poi.id !== null && poi.id !== undefined ? getAssignedBrand(poi.id) : null;
+  const manual = getAssignedBrand(poi);
   if (manual) return manual;
   if (poi.brand) return poi.brand;
-  return matchStationByName(prices, poi.name)?.dagitici ?? null;
+  // Ada göre tahmin yalnızca marka TAM KELİME olarak geçiyorsa yapılır; emin olunmazsa marka boş kalır.
+  return stationBrandOptions(prices).filter((b) => nameHasBrand(poi.name, b)).sort((a, b) => b.length - a.length)[0] ?? null;
+}
+
+/**
+ * Seçilebilecek markalar: bölgenin fiyat listesindekiler + bilinen diğer dağıtıcılar (alfabetik).
+ * @param {import('../maps/fuel-price-service.js').FuelStationPrice[]} prices
+ * @returns {string[]}
+ */
+export function stationBrandOptions(prices) {
+  const listed = [...new Set((prices ?? []).map((p) => p.dagitici))];
+  const taken = new Set(listed.flatMap((b) => [normalizeBrandKey(b), resolveBrandVisual(b).key]));
+  const extra = BRAND_CATALOG.filter((b) => !taken.has(b.key)).map((b) => b.label);
+  return [...listed, ...extra].sort((a, b) => a.localeCompare(b, 'tr'));
 }
 
 /**
@@ -280,7 +294,7 @@ function renderBrandFilterTabs(filterEl, prices, onChange) {
  * @returns {{benzin: number|null, motorin: number|null, lpg: number|null, manual: boolean, tarih: string|null, dagitici: string|null, hasAny: boolean}}
  */
 export function effectiveStationPrice(poi, brand, prices) {
-  const price = matchStationByName(prices, brand ?? poi.name);
+  const price = matchStationByName(prices, brand ?? resolveStationBrand(poi, prices));
   const listLpg = price ? resolveLpgPrice(price.dagitici, price.lpg, prices).price : null;
   const manual = getStationPrice(poi);
   const num = (v) => (Number.isFinite(Number(v)) && v !== null ? Number(v) : null);
@@ -399,7 +413,6 @@ export function openStationModal({ poi, prices, location, onSaved }) {
   let currentPrices = freshCache.prices.length > 0 ? freshCache.prices : prices;
 
   const currentBrand = resolveStationBrand(poi, currentPrices);
-  const brandOptionsFrom = (list) => [...new Set(list.map((p) => p.dagitici))].sort((a, b) => a.localeCompare(b, 'tr'));
 
   const bodyHtml = `
     <div style="display:flex; align-items:center; gap:10px; margin-bottom:var(--sda-space-4);">
@@ -410,11 +423,11 @@ export function openStationModal({ poi, prices, location, onSaved }) {
       </div>
     </div>
 
-    <p class="sda-card__label" style="margin-bottom:6px;">Marka Ata</p>
+    <p class="sda-card__label" style="margin-bottom:6px;">Marka</p>
     <div style="display:flex; gap:8px; margin-bottom:4px;">
       <select data-brand-select class="sda-select" style="flex:1;">
         <option value="">Marka seç...</option>
-        ${brandOptionsFrom(currentPrices).map((b) => `<option value="${b}" ${sameBrand(b, currentBrand) ? 'selected' : ''}>${b}</option>`).join('')}
+        ${stationBrandOptions(currentPrices).map((b) => `<option value="${b}" ${sameBrand(b, currentBrand) ? 'selected' : ''}>${b}</option>`).join('')}
       </select>
       <button type="button" data-save-brand class="sda-btn sda-btn--primary">Kaydet</button>
     </div>
@@ -455,6 +468,9 @@ export function openStationModal({ poi, prices, location, onSaved }) {
 
     <button type="button" data-modal-refuel class="sda-btn sda-btn--secondary" style="width:100%; margin-top:var(--sda-space-4);">
       ${iconMarkup('fuel', { size: 18 })} Yakıt Al
+    </button>
+    <button type="button" data-remove-station class="sda-btn sda-btn--secondary" style="width:100%; margin-top:8px; color:var(--sda-danger, #d33);">
+      Bu istasyon artık yok, kaldır
     </button>
   `;
 
@@ -504,6 +520,7 @@ export function openStationModal({ poi, prices, location, onSaved }) {
     if (location?.il) {
       getProvinceFuelPrices(location.il).then((province) => {
         const bilinenler = new Set(currentPrices.map((p) => p.dagitici));
+        const secenekler = new Set(stationBrandOptions(currentPrices));
         const yeniler = province.filter((p) => !bilinenler.has(p.dagitici));
         if (yeniler.length === 0) return;
 
@@ -512,6 +529,7 @@ export function openStationModal({ poi, prices, location, onSaved }) {
         const select = body.querySelector('[data-brand-select]');
         if (select) {
           for (const y of yeniler) {
+            if (secenekler.has(y.dagitici)) continue;
             const opt = document.createElement('option');
             opt.value = y.dagitici;
             opt.textContent = `${y.dagitici} (il geneli)`;
@@ -529,9 +547,9 @@ export function openStationModal({ poi, prices, location, onSaved }) {
     body.querySelector('[data-save-brand]')?.addEventListener('click', async () => {
       const select = body.querySelector('[data-brand-select]');
       const chosen = select?.value || null;
-      if (!chosen || poi.id === null || poi.id === undefined) return;
+      if (!chosen) return;
 
-      await assignBrand(poi.id, chosen);
+      await assignBrand(poi, chosen);
 
       // DÜZELTME: onSaved() yalnızca ARKA PLANDAKİ haritayı/listeyi
       // yeniliyordu - bu modal kapanıp yeniden açılmadığı için üstteki
@@ -548,6 +566,15 @@ export function openStationModal({ poi, prices, location, onSaved }) {
         feedback.style.color = 'var(--sda-success, #2a9d5c)';
       }
 
+      onSaved();
+    });
+
+    // Yanlışlıkla dokunulmasın diye ikinci dokunuşta kaldırır.
+    body.querySelector('[data-remove-station]')?.addEventListener('click', async (event) => {
+      const btn = event.currentTarget;
+      if (!btn.dataset.sure) { btn.dataset.sure = '1'; btn.textContent = 'Emin misin? Kaldırmak için tekrar dokun'; return; }
+      await removeStation(poi);
+      closeModal();
       onSaved();
     });
 
