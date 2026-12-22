@@ -452,6 +452,9 @@ let responseCountRejects = 0;
 
 let pairBatchOk = true;
 let pairMisses = 0;
+/** Aksama geçici olabilir (uygulama arka plana geçerken yanıtlar kaçar): çoklu istek bu süre (ms) sonra yeniden denenir. */
+const PAIR_RETRY_MS = 60000;
+let pairOffAt = 0;
 
 /**
  * Yanıt sayılı (hızlı) komutu gönderir; adaptör "?" ile reddederse sayısız biçimde tekrarlar. Art arda iki
@@ -510,7 +513,7 @@ export function parseMultiPidResponse(response) {
 
 /**
  * İki PID'i TEK istekte okur ("01 0C 0D"): devir+hız yanıtı 7 byte, tek CAN karesine sığar. Adaptör/araç
- * desteklemiyorsa (3 ardışık eksik yanıt) kalıcı olarak kapanır ve çağıran tek tek okumaya döner.
+ * desteklemiyorsa (3 ardışık eksik yanıt) bir süre kapanır ve çağıran tek tek okumaya döner.
  * @param {string} pidA
  * @param {string} pidB
  * @returns {Promise<{a: {name:string,unit:string,value:number}, b: {name:string,unit:string,value:number}}|null>}
@@ -518,6 +521,7 @@ export function parseMultiPidResponse(response) {
 export async function queryPidPair(pidA, pidB) {
   const defA = PID_DEFINITIONS[pidA];
   const defB = PID_DEFINITIONS[pidB];
+  if (!pairBatchOk && Date.now() - pairOffAt > PAIR_RETRY_MS) { pairBatchOk = true; pairMisses = 2; } // tek deneme hakkı
   if (!pairBatchOk || !defA || !defB) return null;
   // İki PID'in yanıtı tek CAN karesine sığar: yanıt sayısı ("1") ile adaptör ilk karede döner, kendi zaman aşımını beklemez.
   const response = await sendDataCommand(`01${pidA}${pidB}`);
@@ -529,6 +533,7 @@ export async function queryPidPair(pidA, pidB) {
     pairMisses += 1;
     if (pairMisses >= 3) {
       pairBatchOk = false;
+      pairOffAt = Date.now();
       logWarn('elm327', 'Çoklu PID isteği desteklenmiyor; tek tek okunacak');
     }
     return null;

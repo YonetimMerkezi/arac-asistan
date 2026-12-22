@@ -18,8 +18,8 @@ import { logInfo, logWarn } from './logger.js';
 const SETTINGS_KEY = 'sda_gear_settings';
 const MODEL_KEY = 'sda_gear_model_v1';
 
-/** Devir ve hız bu süre (ms) içinde birlikte okunduysa aynı ana ait sayılır. */
-const PAIR_MS = 450;
+/** Devir ve hız bu süre (ms) içinde okunduysa aynı ana ait sayılır (tek tek okunduklarında da çalışsın diye geniş). */
+const PAIR_MS = 700;
 /** Bu süre veri gelmezse vites gösterimi kapanır. */
 const INACTIVE_MS = 4000;
 const SAVE_EVERY_MS = 30000;
@@ -54,6 +54,7 @@ let state = { active: false, ready: false, progress: 0, gear: null, advice: null
 /** @type {Set<(state: GearState) => void>} */
 const listeners = new Set();
 
+let sampleQueued = false;
 let lastSampleAt = 0;
 let lastSavedAt = 0;
 let speeds = [];
@@ -91,7 +92,13 @@ export async function initGearAdvisor() {
   } catch (error) {
     logWarn('gear-advisor', 'Vites kaydı okunamadı, yeniden öğrenilecek', error);
   }
-  onLiveDataChange((pid, entry) => { if (pid === '0D') onSpeed(entry.value); });
+  onLiveDataChange((pid) => {
+    if (pid !== '0C' && pid !== '0D') return;
+    // Birlikte okunan devir ve hız art arda, aynı anda gelir: ikisi de yazıldıktan sonra TEK ölçüm sayılır.
+    if (sampleQueued) return;
+    sampleQueued = true;
+    queueMicrotask(() => { sampleQueued = false; onSample(); });
+  });
   setInterval(() => {
     if (state.active && Date.now() - lastSampleAt > INACTIVE_MS) { void saveModel(); emit({ ...state, active: false, gear: null, advice: null }); }
   }, 1000);
@@ -126,12 +133,14 @@ async function saveModel() {
   await save(MODEL_KEY, model);
 }
 
-function onSpeed(speed) {
+function onSample() {
   if (!isGearFeatureOn()) return;
   const rpmEntry = getLivePidValue('0C');
+  const speedEntry = getLivePidValue('0D');
   const at = Date.now();
-  if (!rpmEntry || at - rpmEntry.updatedAt > PAIR_MS) return;
+  if (!rpmEntry || !speedEntry || Math.abs(rpmEntry.updatedAt - speedEntry.updatedAt) > PAIR_MS) return;
   const rpm = rpmEntry.value;
+  const speed = speedEntry.value;
   lastSampleAt = at;
 
   const wasReady = model.ready;

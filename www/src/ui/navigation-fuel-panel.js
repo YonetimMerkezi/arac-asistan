@@ -297,7 +297,7 @@ function medianPrice(prices, field) {
 
 /**
  * Bir istasyonun GÖSTERİLECEK fiyatları: kullanıcının elle girdiği fiyat varsa o, yoksa markanın liste fiyatı.
- * Markası bilinmiyorsa ilçedeki markaların ortanca fiyatı verilir ve `approx` ile işaretlenir (ekranda "≈"); LPG
+ * Markası bilinmiyorsa ya da ilçe listesinde yoksa ilçedeki markaların ortanca fiyatı verilir ve `approx` ile işaretlenir (ekranda "≈"); LPG
  * her istasyonda satılmadığından tahmin edilmez.
  * @returns {{approx: boolean, benzin: number|null, motorin: number|null, lpg: number|null, manual: boolean, tarih: string|null, dagitici: string|null, hasAny: boolean}}
  */
@@ -307,7 +307,7 @@ export function effectiveStationPrice(poi, brand, prices) {
   const listLpg = price ? resolveLpgPrice(price.dagitici, price.lpg, prices).price : null;
   const manual = getStationPrice(poi);
   const num = (v) => (Number.isFinite(Number(v)) && v !== null ? Number(v) : null);
-  const approx = !manual && !known;
+  const approx = !manual && !price;
   const eff = {
     approx,
     benzin: manual?.benzin ?? num(price?.benzin) ?? (approx ? medianPrice(prices, 'benzin') : null),
@@ -496,7 +496,7 @@ export function openStationModal({ poi, prices, location, onSaved }) {
       const brandNow = body.querySelector('[data-brand-select]')?.value || currentBrand;
       const eff = effectiveStationPrice(poi, brandNow, currentPrices);
       const sum = body.querySelector('[data-price-summary]');
-      if (sum) sum.textContent = eff.hasAny ? `${eff.manual ? '✎ Elle girildi · ' : eff.approx ? 'Marka bilinmiyor, ilçe ortalaması · ' : 'Liste fiyatı · '}Benzin ${fmtP(eff.benzin)} · Motorin ${fmtP(eff.motorin)} · LPG ${fmtP(eff.lpg)}` : 'Bu istasyon için fiyat yok; ✎ ile kendin girebilirsin.';
+      if (sum) sum.textContent = eff.hasAny ? `${eff.manual ? '✎ Elle girildi · ' : eff.approx ? 'İlçe ortalaması · ' : 'Liste fiyatı · '}Benzin ${fmtP(eff.benzin)} · Motorin ${fmtP(eff.motorin)} · LPG ${fmtP(eff.lpg)}` : 'Bu istasyon için fiyat yok; ✎ ile kendin girebilirsin.';
       const setVal = (sel, v) => { const i = body.querySelector(sel); if (i) i.value = v === null ? '' : String(v).replace('.', ','); };
       setVal('[data-price-benzin]', eff.benzin); setVal('[data-price-motorin]', eff.motorin); setVal('[data-price-lpg]', eff.lpg);
     };

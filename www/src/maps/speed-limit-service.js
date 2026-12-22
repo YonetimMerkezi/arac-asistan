@@ -215,10 +215,12 @@ function segmentInfo(lat, lon, a, b) {
   const dy = by - ay;
   const len2 = dx * dx + dy * dy;
   let t = len2 === 0 ? 0 : ((px - ax) * dx + (py - ay) * dy) / len2;
+  const raw = t;
   t = Math.max(0, Math.min(1, t));
+  const past = Math.abs(raw - t) * Math.sqrt(len2); // parçanın ucundan yol yönünde ne kadar taşıldı (m)
   const cx = ax + t * dx;
   const cy = ay + t * dy;
-  return { dist: Math.hypot(cx - px, cy - py), bearing: ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360 };
+  return { past, atStart: raw < 0, dist: Math.hypot(cx - px, cy - py), bearing: ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360 };
 }
 
 const angleDiff = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
@@ -238,6 +240,8 @@ export function findLimitAt(lat, lon, headingDeg = null) {
     for (let i = 0; i < way.coords.length - 1; i++) {
       const info = segmentInfo(lat, lon, way.coords[i], way.coords[i + 1]);
       if (info.dist > SNAP_METERS) continue;
+      // Yolun ucu geçildiyse o yolun limiti biter (eski limit bir süre daha sürmesin).
+      if (info.past > 10 && i === (info.atStart ? 0 : way.coords.length - 2)) continue;
       let score = info.dist;
       if (headingDeg !== null && headingDeg !== undefined) {
         const diff = angleDiff(info.bearing, headingDeg);
@@ -262,29 +266,37 @@ export function routeLimitAt(limits, index) {
   return limits?.find((l) => index >= l.from && index < l.to)?.kmh ?? null;
 }
 
+/** OSM etiketi kesilince, rota servisinin limiti de değişmediyse son etiket bu kadar metre daha geçerli sayılır. */
+const TAG_CARRY_M = 2000;
+
 /**
- * Rotanın bir bölümü boyunca limit tabelası noktalarını çıkarır (haritada gösterim için).
- * Her limit değişiminde bir tabela; tabela konumu o yolun rota üstündeki ilk noktasıdır.
- * @param {[number, number][]} routeCoords - [lat, lon]
+ * Rotanın bir bölümündeki her parça (index -> index+1) için geçerli limit. Ekrandaki rozet, yol üstündeki
+ * tabelalar ve sesli uyarı AYNI sonucu kullanır; eskiden rozet TomTom'dan, tabela OSM'den geldiği için çelişiyordu.
+ * Öncelik: o yolun OSM etiketi, yoksa rota servisinin limiti. Aynı yolda etiket kısa süre kesilirse iki kaynak
+ * arasında gidip gelinmez, son etiket sürdürülür.
+ * @param {[number, number][]} coords - [lat, lon]
+ * @param {number[]} cum - başlangıçtan mesafe (m)
+ * @param {{from: number, to: number, kmh: number}[]|undefined} sections
  * @param {number} fromIndex
  * @param {number} toIndex
- * @returns {{lat: number, lon: number, limit: number}[]}
+ * @returns {Map<number, number>} parça numarası -> km/sa (bilinmeyen parça yer almaz)
  */
-export function signsAlongRoute(routeCoords, fromIndex, toIndex) {
-  const signs = [];
-  let last = null;
-  const end = Math.min(toIndex, routeCoords.length - 1);
-  for (let i = Math.max(0, fromIndex); i < end; i += 2) {
-    const [lat, lon] = routeCoords[i];
-    const next = routeCoords[Math.min(i + 1, routeCoords.length - 1)];
-    const heading = ((Math.atan2((next[1] - lon) * Math.cos((lat * Math.PI) / 180), next[0] - lat) * 180) / Math.PI + 360) % 360;
-    const found = findLimitAt(lat, lon, heading);
-    if (found && found.limit !== last) {
-      signs.push({ lat, lon, limit: found.limit });
-      last = found.limit;
-    }
+export function limitsAlongRoute(coords, cum, sections, fromIndex, toIndex) {
+  const result = new Map();
+  let tag = null;
+  for (let i = Math.max(0, fromIndex); i < Math.min(toIndex, coords.length - 1); i++) {
+    const [aLat, aLon] = coords[i];
+    const [bLat, bLon] = coords[i + 1];
+    const lat = (aLat + bLat) / 2;
+    const heading = ((Math.atan2((bLon - aLon) * Math.cos((lat * Math.PI) / 180), bLat - aLat) * 180) / Math.PI + 360) % 360;
+    const found = findLimitAt(lat, (aLon + bLon) / 2, heading);
+    const service = routeLimitAt(sections, i);
+    if (found) tag = { limit: found.limit, service, at: cum[i] };
+    else if (tag && (tag.service !== service || cum[i] - tag.at > TAG_CARRY_M)) tag = null;
+    const limit = tag?.limit ?? service;
+    if (limit) result.set(i, limit);
   }
-  return signs;
+  return result;
 }
 
 /**
