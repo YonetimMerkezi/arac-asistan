@@ -30,6 +30,7 @@ import { reverseGeocodeIlIlce } from '../maps/reverse-geocode.js';
 import { resolveStationBrand, openStationModal, effectiveStationPrice, stationBrandOptions } from './navigation-fuel-panel.js';
 import { brandMarkerMarkup, brandBadgeMarkup } from './components/brand-badge.js';
 import { getDrivingRoute } from '../maps/route-service.js';
+import { loadRouteTraffic, sliceRoute, TRAFFIC_COLORS } from '../maps/route-traffic.js';
 import { onPosition, getLastPosition, getStoredPosition } from '../core/gps-tracker.js';
 import { preloadLimitsAround, findLimitAt, routeLimitAt, signsAlongRoute, defaultLimitForRoadClass } from '../maps/speed-limit-service.js';
 import { updateSpeedWarning, OVER_TOLERANCE_KMH } from '../maps/speed-warning.js';
@@ -473,7 +474,7 @@ function addRouteLayers() {
   map.addLayer({ id: 'alt-routes-line', type: 'line', source: 'alt-routes', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#8d99ab', 'line-width': 6, 'line-opacity': 0.75 } });
   map.addLayer({ id: 'route-casing', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#0b3d91', 'line-width': 11, 'line-opacity': 0.9 } });
   map.addLayer({ id: 'route-line', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#3b9bff', 'line-width': 7 } });
-  map.addLayer({ id: 'route-traffic-line', type: 'line', source: 'route-traffic', layout: { 'line-cap': 'butt', 'line-join': 'round' }, paint: { 'line-color': ['match', ['get', 'mag'], 1, '#ffb000', 2, '#ff6a00', 3, '#e5251d', 4, '#8b0a1a', '#ffb000'], 'line-width': 7 } });
+  map.addLayer({ id: 'route-traffic-line', type: 'line', source: 'route-traffic', layout: { 'line-cap': 'butt', 'line-join': 'round' }, paint: { 'line-color': ['match', ['to-string', ['get', 'mag']], '1', '#ffb000', '2', '#ff6a00', '3', '#e5251d', '4', '#8b0a1a', ...Object.entries(TRAFFIC_COLORS).flat(), '#ffb000'], 'line-width': 7 } });
 }
 
 function lineData(latLonCoords) {
@@ -490,7 +491,34 @@ function updateRouteLine() {
       const from = Math.max(t.from, S.progress - 1);
       return { type: 'Feature', properties: { mag: Math.min(4, t.mag) }, geometry: { type: 'LineString', coordinates: S.coords.slice(from, t.to + 1).map(([lat, lon]) => [lon, lat]) } };
     }).filter((f) => f.geometry.coordinates.length > 1);
+    // Trafik açıkken rotanın ilerisi canlı duruma göre boyanır (yeşil/sarı/kırmızı); hesaplama anındaki bilginin üstüne çizilir.
+    if (S.trafficOn && S.liveTraffic?.route === S.route) {
+      const start = S.cum[Math.max(0, S.progress - 1)] ?? 0;
+      for (const r of S.liveTraffic.ranges) {
+        if (r.to <= start + 1) continue;
+        feats.push(({ ...lineData(sliceRoute(S.coords, S.cum, Math.max(start, r.from), r.to)), properties: { mag: r.cls } }));
+      }
+    }
     tsrc.setData({ type: 'FeatureCollection', features: feats });
+  }
+}
+
+const ROUTE_TRAFFIC_REFRESH_MS = 120000;
+
+/** Rotanın canlı trafik rengini yeniler: rota değişince hemen, sürüş boyunca 2 dakikada bir. */
+async function refreshRouteTraffic() {
+  const route = S.route;
+  if (!S.trafficOn || !hasTomTom() || !route || S.coords.length < 2 || document.visibilityState !== 'visible') return;
+  if (S.routeTrafficFor === route && Date.now() - S.routeTrafficAt < ROUTE_TRAFFIC_REFRESH_MS) return;
+  S.routeTrafficFor = route;
+  S.routeTrafficAt = Date.now();
+  try {
+    const ranges = await loadRouteTraffic(S.coords, S.cum, S.cum[S.progress] ?? 0);
+    if (S.route !== route) return; // bu arada rota değişti
+    S.liveTraffic = { route, ranges };
+    updateRouteLine();
+  } catch (error) {
+    logWarn('navigation', 'Rotanın trafik durumu alınamadı', error);
   }
 }
 
@@ -581,6 +609,8 @@ function toggleTraffic() {
   S.trafficOn = !S.trafficOn;
   try { localStorage.setItem('sda.nav.traffic', S.trafficOn ? '1' : '0'); } catch { /* önemsiz */ }
   applyTraffic();
+  updateRouteLine();
+  void refreshRouteTraffic();
   banner(S.trafficOn ? 'Trafik yoğunluğu açıldı (yeşil akıcı, kırmızı yoğun).' : 'Trafik yoğunluğu kapatıldı.', 3000);
 }
 
@@ -1318,6 +1348,7 @@ function buildRouteData(route) {
   S.stepAnn = { far: false, near: false };
   S.minStepDist = Infinity;
   S.offHits = 0;
+  void refreshRouteTraffic();
 }
 
 /**
@@ -2178,6 +2209,9 @@ export async function initNavigationDriveView() {
   S.camOff?.();
   S.camOff = onCamerasUpdate(drawCameras);
   if (getCachedCameras().length) drawCameras(getCachedCameras());
+
+  clearInterval(S.routeTrafficTimer);
+  S.routeTrafficTimer = setInterval(() => void refreshRouteTraffic(), 15000); // süresi dolduysa yeniler
 
   S.viewOff?.();
   S.viewOff = onViewChange((v) => { if (v === 'navigation-drive') requestAnimationFrame(() => S.map?.resize()); });
