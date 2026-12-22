@@ -33,6 +33,7 @@ const REQUIRED_PERMISSIONS = [
   '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
   '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
   '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />',
+  '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />',
   '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
   '    <uses-permission android:name="android.permission.WAKE_LOCK" />',
   '    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />',
@@ -53,7 +54,7 @@ const SERVICE_DECLARATION = `        <provider
             android:name=".SmartDriveForegroundService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
+            android:foregroundServiceType="connectedDevice|location" />
         <receiver
             android:name=".BootReceiver"
             android:enabled="true"
@@ -170,6 +171,23 @@ function patchOrientation(manifest) {
   return patched;
 }
 
+/**
+ * Navigasyonun küçük pencerede (Picture-in-Picture) sürmesi için ana etkinliği işaretler. Pencere boyutu
+ * değişince etkinliğin yeniden başlamaması (navigasyonun sıfırlanmaması) configChanges'a bağlıdır.
+ * @param {string} manifest
+ * @returns {string}
+ */
+function patchPictureInPicture(manifest) {
+  if (manifest.includes('android:supportsPictureInPicture')) return manifest;
+  const patched = manifest.replace(/(<activity\b[^>]*android:name="[^"]*MainActivity")/, '$1\n            android:supportsPictureInPicture="true"');
+  if (patched === manifest) throw new Error('[patch-manifest] MainActivity bulunamadı, küçük pencere desteği eklenemedi.');
+  const changes = patched.match(/android:configChanges="([^"]*)"/)?.[1].split('|') ?? [];
+  const missing = ['screenSize', 'smallestScreenSize', 'screenLayout', 'orientation'].filter((c) => !changes.includes(c));
+  if (missing.length) throw new Error(`[patch-manifest] configChanges eksik: ${missing.join(', ')}`);
+  console.log('[patch-manifest] supportsPictureInPicture eklendi.');
+  return patched;
+}
+
 function writeUpdatePaths() {
   mkdirSync('android/app/src/main/res/xml', { recursive: true });
   writeFileSync(
@@ -186,6 +204,7 @@ function main() {
   manifest = patchServiceDeclaration(manifest);
   manifest = patchQueries(manifest);
   manifest = patchOrientation(manifest);
+  manifest = patchPictureInPicture(manifest);
   writeFileSync(MANIFEST_PATH, manifest, 'utf8');
 }
 

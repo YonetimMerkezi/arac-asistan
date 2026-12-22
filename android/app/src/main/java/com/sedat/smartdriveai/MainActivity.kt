@@ -1,5 +1,6 @@
 package com.sedat.smartdriveai
 
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -26,8 +27,20 @@ class MainActivity : BridgeActivity() {
         registerPlugin(BackgroundServicePlugin::class.java)
         registerPlugin(AppLauncherPlugin::class.java)
         registerPlugin(AppUpdatePlugin::class.java)
+        registerPlugin(NavigationPipPlugin::class.java)
         super.onCreate(savedInstanceState)
         applyImmersiveMode()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        (bridge?.getPlugin("NavigationPip")?.instance as? NavigationPipPlugin)?.onUserLeaving()
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        NavigationPipPlugin.notifyPipChange(isInPictureInPictureMode)
+        if (!isInPictureInPictureMode) applyImmersiveMode()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

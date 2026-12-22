@@ -39,7 +39,7 @@ export function openModal({ title, bodyHtml, onMount }) {
   const overlay = document.createElement('div');
   overlay.setAttribute('data-sda-modal-overlay', '');
   overlay.style.cssText = `
-    position:fixed; inset:0; z-index:9997;
+    position:fixed; inset:0; z-index:100010; /* tam ekran navigasyonun (99999) da üstünde */
     background:rgba(0,0,0,0.55);
     display:flex; align-items:flex-end; justify-content:center;
   `;

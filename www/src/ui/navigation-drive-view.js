@@ -38,7 +38,8 @@ import { getCachedCameras, onCamerasUpdate } from '../maps/speed-camera-service.
 import { onGearChange, isGearFeatureOn } from '../core/gear-advisor.js';
 import { getLivePidValue, onLiveDataChange } from '../core/vehicle-live-data-store.js';
 import { estimateLitersPerHour, estimateLitersPer100Km } from '../fuel/instant-consumption.js';
-import { onViewChange } from '../core/view-router.js';
+import { onViewChange, getActiveView, navigateTo } from '../core/view-router.js';
+import { initNavigationPip, setNavigationActive, setNavigationText } from '../core/navigation-pip.js';
 import { openGoogleMapsNavigation } from '../core/app-launcher.js';
 import { getFavoriteLocation, setFavoriteLocation, listFavoriteLocations, removeFavoriteLocation, onFavoritesChange } from '../maps/favorites-store.js';
 import { getFuelStationCache, onFuelStationCacheUpdate, forceRefreshFuelStationCache } from '../maps/fuel-station-cache.js';
@@ -439,6 +440,28 @@ function injectCss() {
 #ndv-root .ndv-turn-text span{font-size:12px;line-height:1.2;white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 #ndv-root .ndv-turn-text small{display:none}
 }
+/* Küçük pencere (uygulama içinde ve Android'in üstte duran penceresinde): harita + dönüş + hız. */
+#ndv-mini{display:none;container-type:size}
+#ndv-mini[data-mode="mini"]{display:block;position:fixed;right:max(12px,env(safe-area-inset-right));bottom:calc(84px + env(safe-area-inset-bottom,0px));width:172px;height:215px;z-index:9000;border-radius:18px;overflow:hidden;background:#10141b;box-shadow:0 0 0 2px #22c55e,0 10px 30px #000a;touch-action:none}
+#ndv-mini[data-mode="pip"]{display:block;position:fixed;inset:0;z-index:100020;background:#10141b}
+#ndv-mini-close{display:none}
+#ndv-mini[data-mode="mini"] #ndv-mini-close{display:block;position:absolute;right:5px;bottom:5px;z-index:100;width:34px;height:34px;border:0;border-radius:50%;background:#0e1118dd;color:#fff;font-size:20px;line-height:1}
+#ndv-mini #ndv-root,#ndv-mini #ndv-root.ndv-fullscreen{position:absolute;inset:0;z-index:0;display:block;width:100%!important;height:100%!important;padding:0!important}
+#ndv-mini #ndv-root>:not(#ndv-map-wrap){display:none!important}
+#ndv-mini #ndv-root #ndv-map-wrap{position:absolute;inset:0;width:100%;height:100%;min-height:0;border:0;border-radius:0;pointer-events:none}
+#ndv-mini #ndv-map-wrap>:not(#ndv-map,#ndv-top-info,#ndv-turn-card),#ndv-mini #ndv-lanes,#ndv-mini #ndv-gear-badge,#ndv-mini .maplibregl-control-container{display:none!important}
+#ndv-mini #ndv-root #ndv-turn-card{left:0;right:0;top:0;width:auto;max-width:none;box-sizing:border-box;gap:4cqw;padding:3cqw 4cqw;border-radius:0;background:#0e1118e8}
+#ndv-mini #ndv-root #ndv-turn-arrow{width:19cqw;height:19cqw;flex:0 0 19cqw;font-size:13cqw;border-radius:5cqw}
+#ndv-mini #ndv-root .ndv-turn-text strong{font-size:12cqw}
+#ndv-mini #ndv-root .ndv-turn-text span{font-size:6.6cqw;line-height:1.15;white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+#ndv-mini #ndv-root .ndv-turn-text small{display:none}
+#ndv-mini #ndv-root #ndv-top-info{left:3cqw;top:auto;bottom:3cqw;gap:2.5cqw}
+#ndv-mini #ndv-speed-card{width:25cqw;height:25cqw;box-sizing:border-box;border-width:1.4cqw}
+#ndv-mini #ndv-speed-card strong{font-size:10.5cqw}
+#ndv-mini #ndv-speed-card span{font-size:4.5cqw}
+#ndv-mini #ndv-speed-card small{display:none}
+#ndv-mini #ndv-limit-badge{width:22cqw;height:22cqw;box-sizing:border-box;border-width:2.2cqw}
+#ndv-mini #ndv-limit-val{font-size:9cqw}
 #ndv-suggestions .ndv-sug b{display:block;font-size:13px}
 #ndv-suggestions .ndv-sug small{display:block;margin-top:2px;font-size:11px;color:var(--sda-text-muted,#8992a3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:62vw}
 #ndv-suggestions .ndv-src{display:inline-block;margin-top:3px;padding:1px 6px;border-radius:6px;font-style:normal;font-size:9.5px;font-weight:800;background:#2b3442;color:#c9d1de}
@@ -595,7 +618,9 @@ function ensureBuildings3d(map) {
 function applyTraffic() {
   const map = S.map;
   if (!map || !S.ready) return;
-  if (S.trafficOn && hasTomTom() && !map.getSource('traffic-flow')) {
+  // Rota varken yalnızca rota renklenir (bkz. refreshRouteTraffic): karşı şerit ve çevre yollar da boyanınca rota seçilemiyordu.
+  const allRoads = S.trafficOn && !S.coords.length;
+  if (allRoads && hasTomTom() && !map.getSource('traffic-flow')) {
     map.addSource('traffic-flow', {
       type: 'raster',
       tiles: [`https://api.tomtom.com/traffic/map/4/tile/flow/relative/{z}/{x}/{y}.png?key=${getTomTomKey()}&tileSize=256`],
@@ -609,7 +634,7 @@ function applyTraffic() {
     // Uydu katmanı sonradan eklenince trafiğin üstüne çıkıp onu örtüyordu: trafik her zaman uydunun üstünde, etiketlerin altında tutulur.
     try { map.moveLayer('traffic-flow-layer', map.getStyle().layers.find((l) => l.type === 'symbol')?.id); } catch { /* önemsiz */ }
     map.setPaintProperty('traffic-flow-layer', 'raster-opacity', S.satellite ? 1 : 0.85);
-    map.setLayoutProperty('traffic-flow-layer', 'visibility', S.trafficOn ? 'visible' : 'none');
+    map.setLayoutProperty('traffic-flow-layer', 'visibility', allRoads ? 'visible' : 'none');
   }
   el('ndv-traffic-btn')?.classList.toggle('active', S.trafficOn);
 }
@@ -621,7 +646,7 @@ function toggleTraffic() {
   applyTraffic();
   updateRouteLine();
   void refreshRouteTraffic();
-  banner(S.trafficOn ? 'Trafik yoğunluğu açıldı (yeşil akıcı, kırmızı yoğun).' : 'Trafik yoğunluğu kapatıldı.', 3000);
+  banner(S.trafficOn ? `${S.coords.length ? 'Rotanın trafiği' : 'Trafik yoğunluğu'} açıldı (yeşil akıcı, kırmızı yoğun).` : 'Trafik yoğunluğu kapatıldı.', 3000);
 }
 
 function toggleSatellite() {
@@ -1079,6 +1104,7 @@ function targetZoom(speedKmh, distToTurnM) {
   else if (speedKmh < 70) zoom = 16.3;
   else if (speedKmh < 100) zoom = 15.5;
   else zoom = 14.9;
+  if (S.mini) zoom -= 0.9; // küçük pencerede yolun ilerisi de görünsün
   if (S.navActive && distToTurnM !== null && distToTurnM < 250) zoom += 0.8;
   return zoom;
 }
@@ -1369,6 +1395,7 @@ function buildRouteData(route) {
   S.stepAnn = { far: false, near: false };
   S.minStepDist = Infinity;
   S.offHits = 0;
+  applyTraffic();
   void refreshRouteTraffic();
 }
 
@@ -1486,6 +1513,7 @@ function renderGuidance(pos) {
   const remainingMin = (S.route.durationMinutes || 0) * (remainingM / S.total);
   setText('ndv-stat-dist', (remainingM / 1000).toFixed(remainingM < 10000 ? 1 : 0));
   setText('ndv-stat-eta', formatEta(remainingMin));
+  setNavigationText(`${formatDistKm(remainingM / 1000)} kaldı · varış ${formatEta(remainingMin)}`);
 
   const step = S.steps[S.stepIndex];
   if (!step) return;
@@ -1803,6 +1831,7 @@ async function reroute() {
 function startNavigation() {
   if (!S.dest || !S.coords.length) return;
   S.navActive = true;
+  void setNavigationActive(true);
   S.progress = 0;
   S.fasterCheckAt = Date.now();
   S.map?.getSource('alt-routes')?.setData({ type: 'FeatureCollection', features: [] });
@@ -1820,9 +1849,11 @@ function startNavigation() {
 
 function finishNavigation(arrived = true) {
   S.navActive = false;
+  void setNavigationActive(false);
   hideFaster(false);
   show('ndv-turn-card', 'none');
   exitFullscreen();
+  placeNavigation();
   keepAwake(false);
   clearSigns();
   if (arrived) {
@@ -1835,6 +1866,7 @@ function finishNavigation(arrived = true) {
 
 function cancelRoute() {
   S.navActive = false;
+  void setNavigationActive(false);
   hideFaster(false);
   S.alts = [];
   S.map?.getSource('alt-routes')?.setData({ type: 'FeatureCollection', features: [] });
@@ -1845,10 +1877,13 @@ function cancelRoute() {
   S.route = null;
   S.coords = [];
   S.steps = [];
+  S.snap = null;
+  if (S.fix) S.fix = { ...S.fix, snapped: false }; // araç artık olmayan rotaya göre ilerletilmesin
   S.destMarker?.remove();
   S.destMarker = null;
   clearSigns();
   updateRouteLine();
+  applyTraffic();
   show('ndv-summary', 'none');
   show('ndv-action-row', 'none');
   el('ndv-root')?.classList.remove('ndv-route-ready');
@@ -1856,6 +1891,7 @@ function cancelRoute() {
   setText('ndv-stat-dist', '--');
   setText('ndv-stat-eta', '--');
   exitFullscreen();
+  placeNavigation();
   keepAwake(false);
   setFollow(true);
   msg('Navigasyon hazır.');
@@ -1880,6 +1916,70 @@ function exitFullscreen() {
   el('ndv-root')?.classList.remove('ndv-fullscreen');
   S.fullscreen = false;
   setTimeout(() => S.map?.resize(), 80);
+}
+
+/* ------------------------------------------------------------------ küçük pencere */
+
+/** Navigasyon ekranı kapalıyken haritanın taşındığı kutu: uygulama içinde sürüklenebilir küçük pencere. */
+function miniHost() {
+  let host = el('ndv-mini');
+  if (host) return host;
+  host = document.createElement('div');
+  host.id = 'ndv-mini';
+  host.innerHTML = '<button type="button" id="ndv-mini-close" aria-label="Küçük pencereyi kapat">×</button>';
+  document.body.appendChild(host);
+  host.querySelector('#ndv-mini-close').addEventListener('click', (e) => { e.stopPropagation(); S.miniClosed = true; placeNavigation(); });
+
+  let drag = null;
+  host.addEventListener('pointerdown', (e) => {
+    if (host.dataset.mode !== 'mini' || e.target.closest('button')) return;
+    const r = host.getBoundingClientRect();
+    drag = { x: e.clientX, y: e.clientY, left: r.left, top: r.top, w: r.width, h: r.height, moved: false };
+    host.setPointerCapture(e.pointerId);
+  });
+  host.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x;
+    const dy = e.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) < 8) return;
+    drag.moved = true;
+    host.style.left = `${Math.max(4, Math.min(window.innerWidth - drag.w - 4, drag.left + dx))}px`;
+    host.style.top = `${Math.max(4, Math.min(window.innerHeight - drag.h - 4, drag.top + dy))}px`;
+    host.style.right = 'auto';
+    host.style.bottom = 'auto';
+  });
+  host.addEventListener('pointerup', () => {
+    const tapped = drag && !drag.moved;
+    drag = null;
+    if (tapped) navigateTo('navigation-drive');
+  });
+  host.addEventListener('pointercancel', () => { drag = null; });
+  // Ekran dönünce eski konum dışarıda kalmasın.
+  window.addEventListener('resize', () => { if (host.dataset.mode === 'mini') host.style.cssText = ''; });
+  return host;
+}
+
+/**
+ * Harita nerede görünecek: navigasyon ekranında (normal), başka ekrandayken uygulama içi küçük pencerede ("mini"),
+ * uygulamanın dışındayken Android'in küçük penceresinde ("pip"). Aynı harita taşınır, navigasyon kesilmez.
+ */
+function placeNavigation() {
+  const root = el('ndv-root');
+  const view = document.querySelector('[data-view="navigation-drive"]');
+  if (!root || !view) return;
+  const mode = S.inPip ? 'pip' : S.navActive && getActiveView() !== 'navigation-drive' && !S.miniClosed ? 'mini' : '';
+  const host = miniHost();
+  if (mode !== (host.dataset.mode ?? '')) {
+    host.dataset.mode = mode;
+    host.style.cssText = '';
+  }
+  const target = mode ? host : view;
+  if (root.parentElement !== target) target.appendChild(root);
+  root.classList.toggle('ndv-mini', Boolean(mode));
+  if (S.mini === Boolean(mode)) return;
+  S.mini = Boolean(mode);
+  if (S.navActive) setFollow(true);
+  [0, 150, 500].forEach((t) => setTimeout(() => S.map?.resize(), t));
 }
 
 /* ------------------------------------------------------------------ konum akışı */
@@ -2238,7 +2338,15 @@ export async function initNavigationDriveView() {
   S.routeTrafficTimer = setInterval(() => void refreshRouteTraffic(), 15000); // süresi dolduysa yeniler
 
   S.viewOff?.();
-  S.viewOff = onViewChange((v) => { if (v === 'navigation-drive') requestAnimationFrame(() => S.map?.resize()); });
+  S.viewOff = onViewChange((v) => {
+    S.miniClosed = false;
+    placeNavigation();
+    if (v === 'navigation-drive') requestAnimationFrame(() => S.map?.resize());
+  });
+  initNavigationPip({
+    onPipChange: (inPip) => { S.inPip = inPip; placeNavigation(); },
+    onEndRequested: () => { if (S.navActive) finishNavigation(false); },
+  });
 
   const last = getLastPosition();
   if (last) { initMap(last.latitude, last.longitude); onPositionUpdate(last); }

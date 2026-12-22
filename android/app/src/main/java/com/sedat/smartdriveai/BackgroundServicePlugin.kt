@@ -85,7 +85,9 @@ class BackgroundServicePlugin : Plugin() {
 
     @PluginMethod
     fun stop(call: PluginCall) {
-        context.stopService(Intent(context, SmartDriveForegroundService::class.java))
+        // Navigasyon sürüyorsa servis onun için çalışmaya devam eder.
+        val intent = Intent(context, SmartDriveForegroundService::class.java).apply { action = SmartDriveForegroundService.ACTION_VEHICLE_STOP }
+        try { context.startService(intent) } catch (_: Exception) { context.stopService(intent) }
         call.resolve()
     }
 

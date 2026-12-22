@@ -8,13 +8,18 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 
 /**
  * SmartDriveForegroundService
@@ -33,6 +38,9 @@ import androidx.core.app.NotificationCompat
  * - böylece WebView içindeki JS (setInterval'lar, Bluetooth yeniden bağlanma
  * mantığı, GPS izleme) ekran kilitliyken de çalışmaya devam edebilir.
  *
+ * İKİ KULLANIM: (1) araç bağlantısını koruma (Ayarlar'dan isteğe bağlı), (2) navigasyon sürerken
+ * arka planda konum alma (yalnızca navigasyon boyunca). Biri bitince diğeri sürüyorsa servis kapanmaz.
+ *
  * JS tarafı bu servisi core/background-service.js üzerinden başlatıp
  * durdurur ve bildirim metnini (ör. "Bağlandı: ELM327") günceller.
  * ---------------------------------------------------------------------------
@@ -44,6 +52,11 @@ class SmartDriveForegroundService : Service() {
         const val NOTIFICATION_ID = 1001
         const val ACTION_UPDATE_STATUS = "com.sedat.smartdriveai.UPDATE_STATUS"
         const val ACTION_QUIT = "com.sedat.smartdriveai.QUIT"
+        const val ACTION_VEHICLE_STOP = "com.sedat.smartdriveai.VEHICLE_STOP"
+        const val ACTION_NAV_START = "com.sedat.smartdriveai.NAV_START"
+        const val ACTION_NAV_UPDATE = "com.sedat.smartdriveai.NAV_UPDATE"
+        const val ACTION_NAV_STOP = "com.sedat.smartdriveai.NAV_STOP"
+        const val ACTION_NAV_END_REQUEST = "com.sedat.smartdriveai.NAV_END_REQUEST"
         const val EXTRA_STATUS_TEXT = "status_text"
         const val VEHICLE_CHANNEL_ID = "smart_drive_ai_vehicle"
         const val VEHICLE_NOTIFICATION_ID = 1002
@@ -87,6 +100,11 @@ class SmartDriveForegroundService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
 
+    private var vehicleMode = false
+    private var navigationMode = false
+    private var vehicleText = "Araç bağlantısı bekleniyor..."
+    private var navigationText = "Navigasyon sürüyor"
+
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
@@ -98,18 +116,42 @@ class SmartDriveForegroundService : Service() {
             return START_NOT_STICKY
         }
 
-        val statusText = intent?.getStringExtra(EXTRA_STATUS_TEXT)
-            ?: "Araç bağlantısı bekleniyor..."
-
-        if (intent?.action == ACTION_UPDATE_STATUS) {
-            // Servis zaten çalışıyor, yalnızca bildirim metnini güncelle.
-            updateNotification(statusText)
-            return START_STICKY
+        val text = intent?.getStringExtra(EXTRA_STATUS_TEXT)
+        when (intent?.action) {
+            ACTION_NAV_END_REQUEST -> NavigationPipPlugin.notifyEndRequested()
+            ACTION_UPDATE_STATUS -> { vehicleText = text ?: vehicleText; if (!navigationMode) updateNotification() }
+            ACTION_NAV_UPDATE -> { navigationText = text ?: navigationText; if (navigationMode) updateNotification() }
+            ACTION_NAV_START -> { navigationMode = true; navigationText = text ?: navigationText; enterForeground() }
+            ACTION_NAV_STOP -> { navigationMode = false; continueOrStop() }
+            ACTION_VEHICLE_STOP -> { vehicleMode = false; continueOrStop() }
+            else -> { vehicleMode = true; vehicleText = text ?: vehicleText; enterForeground() }
         }
+        // Yalnızca navigasyon içinse, süreç kapatıldıktan sonra servis kendi başına geri gelmesin.
+        return if (vehicleMode) START_STICKY else START_NOT_STICKY
+    }
 
-        startForeground(NOTIFICATION_ID, buildNotification(statusText))
-        acquireWakeLock()
-        return START_STICKY
+    private fun continueOrStop() {
+        if (vehicleMode || navigationMode) { enterForeground(); return }
+        releaseWakeLock()
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    /** Android 14+ her servis türü için ilgili iznin verilmiş olmasını şart koşar: yalnızca gereken türler bildirilir. */
+    private fun enterForeground() {
+        var type = 0
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val hasLocation = ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            if (navigationMode && hasLocation) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            if (vehicleMode || type == 0) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        }
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), type)
+            acquireWakeLock()
+        } catch (error: Exception) {
+            Log.w("SmartDriveService", "Ön plan servisi başlatılamadı", error)
+            stopSelf()
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -176,26 +218,35 @@ class SmartDriveForegroundService : Service() {
         manager?.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(statusText: String): Notification {
+    private fun buildNotification(): Notification {
         val openAppIntent = packageManager.getLaunchIntentForPackage(packageName)
         val pendingIntent = PendingIntent.getActivity(
             this, 0, openAppIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Smart Drive AI")
-            .setContentText(statusText)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(if (navigationMode) "Navigasyon sürüyor" else "Smart Drive AI")
+            .setContentText(if (navigationMode) navigationText else vehicleText)
+            .setOnlyAlertOnce(true)
             .setSmallIcon(R.drawable.ic_stat_notify)
             .setOngoing(true)
             .setContentIntent(pendingIntent)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Kapat", quitPendingIntent(this))
             .setPriority(NotificationCompat.PRIORITY_LOW)
+        if (navigationMode) {
+            val endIntent = Intent(this, SmartDriveForegroundService::class.java).apply { action = ACTION_NAV_END_REQUEST }
+            builder.addAction(
+                android.R.drawable.ic_menu_directions, "Navigasyonu bitir",
+                PendingIntent.getService(this, 1004, endIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT),
+            )
+        }
+        return builder
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Kapat", quitPendingIntent(this))
             .build()
     }
 
-    private fun updateNotification(statusText: String) {
+    private fun updateNotification() {
         val manager = getSystemService(NotificationManager::class.java)
-        manager?.notify(NOTIFICATION_ID, buildNotification(statusText))
+        manager?.notify(NOTIFICATION_ID, buildNotification())
     }
 }

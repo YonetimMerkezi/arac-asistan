@@ -14,7 +14,9 @@
  *  1. Açık bir modal/alt-sayfa varsa -> onu kapat.
  *  2. Navigasyon tam ekran modundaysa -> tam ekrandan çık.
  *  3. Ana ekranda (Panel) değilsek -> Panel'e dön.
- *  4. Zaten Panel'deyiz, başka açık bir şey yok -> uygulamadan çık
+ *  4. Panel'deyiz ama navigasyon sürüyor -> uygulama kapanmaz, küçük pencereye
+ *     (olmuyorsa arka plana) geçer.
+ *  5. Zaten Panel'deyiz, başka açık bir şey yok -> uygulamadan çık
  *     (Android'in dinleyici hiç kayıtlı olmasaydı yapacağı varsayılan
  *     davranışın AYNISI - sürpriz yaratmaz).
  * ---------------------------------------------------------------------------
@@ -24,6 +26,7 @@ import { App } from '@capacitor/app';
 import { isModalOpen, closeModal } from '../ui/components/modal.js';
 import { isNavFullscreen, setNavFullscreen } from './nav-fullscreen-state.js';
 import { getActiveView, navigateTo } from './view-router.js';
+import { isNavigationActive, enterPip } from './navigation-pip.js';
 import { logInfo } from './logger.js';
 
 /** @type {string} Geri tuşu zincirinin "ana ekran" saydığı görünüm. */
@@ -49,6 +52,12 @@ export function initBackButtonHandler() {
     if (getActiveView() !== HOME_VIEW) {
       logInfo('back-button', `${HOME_VIEW} ekranına dönülüyor`);
       navigateTo(HOME_VIEW);
+      return;
+    }
+
+    if (isNavigationActive()) {
+      logInfo('back-button', 'Navigasyon sürüyor - küçük pencereye geçiliyor');
+      void enterPip().then((entered) => { if (!entered) void App.minimizeApp(); });
       return;
     }
 
