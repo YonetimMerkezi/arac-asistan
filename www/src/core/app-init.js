@@ -37,6 +37,7 @@ import { initAiView } from '../ui/ai-view.js';
 import { initSettingsView } from '../ui/settings-view.js';
 import { startUpdateAutoCheck } from '../ui/settings-update-panel.js';
 import { initFavoriteBrandsStore } from './favorite-brands-store.js';
+import { initGearAdvisor } from './gear-advisor.js';
 import { initStationBrandStore } from '../maps/station-brand-store.js';
 import { initFuelStationCache } from '../maps/fuel-station-cache.js';
 import { initBackgroundService, notifyVehicleConnected } from './background-service.js';
@@ -91,6 +92,7 @@ async function bootstrap() {
     await initUnitsStore();
     await initTts();
     await initDashboardConfigStore();
+    await initGearAdvisor();
     await initFavoriteBrandsStore();
     await initStationBrandStore();
     await initDatabase();

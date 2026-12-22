@@ -34,10 +34,14 @@
  *   için) bunu kullanır.
  */
 
+/** Hesaplanan vites göstergesi: değeri sorgulanmaz, core/gear-advisor.js'ten gelir. */
+export const GEAR_WIDGET = 'CALC_GEAR';
+
 /** @type {WidgetDefinition[]} Kayıtlı TÜM widget'lar - kullanıcı bunların bir alt kümesini/sırasını seçer. */
 export const WIDGET_REGISTRY = [
   { pid: '0D', label: 'Hız', unit: 'km/h', min: 0, max: 240, unitKind: 'speed', defaultColorHue: 28 },
   { pid: '0C', label: 'Motor Devri', unit: 'RPM', min: 0, max: 8000, dangerAbove: 6500, defaultColorHue: 28 },
+  { pid: GEAR_WIDGET, label: 'Vites', unit: '', min: 0, max: 6, defaultColorHue: 142, requiresPids: ['0C', '0D'] },
   { pid: '05', label: 'Hararet', unit: '°C', min: 0, max: 140, dangerAbove: 105, unitKind: 'temp', defaultColorHue: 4 },
   { pid: '42', label: 'Akü Voltajı', unit: 'V', min: 8, max: 16, dangerAbove: 15, defaultColorHue: 48 },
   { pid: '2F', label: 'Yakıt Seviyesi', unit: '%', min: 0, max: 100, defaultColorHue: 142 },
@@ -80,7 +84,7 @@ export const WIDGET_REGISTRY = [
 ];
 
 /** @type {string[]} Kullanıcı hiç özelleştirme yapmadıysa gösterilecek varsayılan widget sırası. */
-export const DEFAULT_WIDGET_ORDER = ['0D', '0C', '05', '42', '2F'];
+export const DEFAULT_WIDGET_ORDER = ['0D', '0C', GEAR_WIDGET, '05', '42', '2F'];
 
 /**
  * @param {string} pid

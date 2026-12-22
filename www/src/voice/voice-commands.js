@@ -25,6 +25,7 @@ import { getNextUpcomingMaintenance } from '../maintenance/maintenance-reminder.
 import { readDtcCodes } from '../obd/elm327.js';
 import { getDtcDescription } from '../diagnostics/dtc-descriptions.js';
 import { recordDtcReading } from '../data/dtc-repository.js';
+import { describeGear } from '../core/gear-advisor.js';
 import { launchMusicApp } from '../core/app-launcher.js';
 import { logInfo } from '../core/logger.js';
 
@@ -83,6 +84,10 @@ const COMMAND_RULES = [
   {
     test: (t) => t.includes('hız') && !t.includes('sınırı'),
     respond: () => describePid('0D', 'Anlık hız'),
+  },
+  {
+    test: (t) => t.includes('vites'),
+    respond: () => describeGear(),
   },
   {
     test: (t) => t.includes('motor devri') || t.includes('devir'),

@@ -26,7 +26,8 @@ import { renderEditModePanel } from './dashboard-edit-panel.js';
 import { iconMarkup } from './icons.js';
 import { queryPid, queryPidPair } from '../obd/elm327.js';
 import { estimateLitersPerHour, estimateLitersPer100Km } from '../fuel/instant-consumption.js';
-import { getWidgetDefinition } from '../obd/widget-registry.js';
+import { getWidgetDefinition, GEAR_WIDGET } from '../obd/widget-registry.js';
+import { isGearFeatureOn, onGearChange } from '../core/gear-advisor.js';
 import { getState as getBluetoothState, onStateChange, tryAutoConnect, scanAndConnectElm } from '../bluetooth/bluetooth-manager.js';
 import { getEcuStatus, onEcuStatusChange } from '../obd/ecu-connection-store.js';
 import { getVehicleInfo, onVehicleInfoChange } from '../core/vehicle-info-store.js';
@@ -50,6 +51,11 @@ function buildPassOrder(widgets) {
   const order = [...widgets];
   // Hız (0D) panelde olmasa bile okunur: navigasyon, hız uyarısı ve yolculuk kaydı gerçek araç hızını bundan alır.
   if (!widgets.some((w) => w.pid === '0D')) order.unshift({ pid: '0D', synthetic: true });
+  if (isGearFeatureOn()) {
+    // Vites hesabı devri hızla AYNI anda, motor yükünü ise ara sıra ister (panelde olmasalar bile).
+    if (!widgets.some((w) => w.pid === '0C')) order.unshift({ pid: '0C', synthetic: true });
+    if (!widgets.some((w) => w.pid === '04') && passCounter % 3 === 0) order.push({ pid: '04', synthetic: true });
+  }
   const hot = widgets.filter((w) => HOT_PIDS.has(w.pid));
   if (hot.length && widgets.length > 3) order.splice(Math.ceil(order.length / 2), 0, ...hot);
   return order;
@@ -119,6 +125,13 @@ export function initDashboardView() {
     refreshGaugeStates();
   });
   onEcuStatusChange(() => updateConnectionChip());
+
+  let gearShown = isGearFeatureOn();
+  onGearChange(({ active, gear }) => {
+    if (active && gear !== null) pushGaugeValue(GEAR_WIDGET, gear, '');
+    else if (lastUpdateAt.delete(GEAR_WIDGET)) refreshGaugeStates(); // debriyaj/boş vites: "--"
+    if (gearShown !== isGearFeatureOn()) { gearShown = isGearFeatureOn(); if (!editMode) applySupportedPidVisibility(); }
+  });
 
   if (!staleTimer) staleTimer = setInterval(refreshGaugeStates, 2000);
 
@@ -411,13 +424,14 @@ function mountPageDots(content, pagesEl) {
  * keşif yapılmadıysa) durumunda hiçbir kart gizlenmez.
  */
 function applySupportedPidVisibility() {
-  if (!viewContainer || lastSupportedPids.length === 0) return;
+  if (!viewContainer || (lastSupportedPids.length === 0 && isGearFeatureOn())) return;
 
   viewContainer.querySelectorAll('[data-pid-card]').forEach((card) => {
     const pid = card.getAttribute('data-pid-card');
     const def = getWidgetDefinition(pid);
     const requiredPids = def?.requiresPids ?? [pid];
-    const supported = requiredPids.every((p) => lastSupportedPids.includes(p));
+    const supported = (lastSupportedPids.length === 0 || requiredPids.every((p) => lastSupportedPids.includes(p)))
+      && (pid !== GEAR_WIDGET || isGearFeatureOn());
     card.hidden = !supported;
     // Kartın satır içi display:flex değeri hidden özniteliğini ezdiği için gizleme display ile de yapılır.
     card.style.display = supported ? 'flex' : 'none';
@@ -454,14 +468,15 @@ async function startPolling() {
       const d = getWidgetDefinition(w.pid);
       return !!d && (lastSupportedPids.length === 0 || (d.requiresPids ?? [d.pid]).every((p) => lastSupportedPids.includes(p)));
     };
-    const slowWidgets = config.widgets.filter((w) => !FAST_PIDS.has(w.pid) && isSupported(w));
+    const slowWidgets = config.widgets.filter((w) => !FAST_PIDS.has(w.pid) && w.pid !== GEAR_WIDGET && isSupported(w));
     const neverRead = slowWidgets.find((w) => !slowTried.has(w.pid));
     const slowPick = neverRead ?? (slowWidgets.length ? slowWidgets[slowCursor++ % slowWidgets.length] : null);
 
     if (slowPick) slowTried.add(slowPick.pid);
 
     const pairSkip = new Set();
-    for (const instance of buildPassOrder(config.widgets)) {
+    const order = buildPassOrder(config.widgets);
+    for (const instance of order) {
       if (!alive() || editMode) break;
       const def = getWidgetDefinition(instance.pid);
       if (!def) continue;
@@ -484,7 +499,7 @@ async function startPolling() {
         if (HOT_PIDS.has(def.pid)) {
           if (pairSkip.has(def.pid)) { pairSkip.delete(def.pid); continue; }
           const partner = def.pid === '0C' ? '0D' : '0C';
-          if (config.widgets.some((w) => w.pid === partner)) {
+          if (order.some((w) => w.pid === partner)) {
             const pair = await queryPidPair('0C', '0D');
             if (pair) {
               applyPidResult('0C', pair.a);

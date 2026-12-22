@@ -66,6 +66,9 @@ export function speak(text) {
   });
 }
 
+/** Şu an konuşuluyor mu ya da sırada cümle var mı? */
+export const isSpeaking = () => speaking || queue.length > 0;
+
 /**
  * Kuyruğu tamamen boşaltır (ör. kritik bir uyarı en öne alınacaksa
  * kullanılabilir - şu an sırayı korumak için tercih edilmiyor, ama

@@ -35,6 +35,7 @@ import { onPosition, getLastPosition, getStoredPosition } from '../core/gps-trac
 import { preloadLimitsAround, findLimitAt, routeLimitAt, signsAlongRoute, defaultLimitForRoadClass } from '../maps/speed-limit-service.js';
 import { updateSpeedWarning, OVER_TOLERANCE_KMH } from '../maps/speed-warning.js';
 import { getCachedCameras, onCamerasUpdate } from '../maps/speed-camera-service.js';
+import { onGearChange, isGearFeatureOn } from '../core/gear-advisor.js';
 import { getLivePidValue, onLiveDataChange } from '../core/vehicle-live-data-store.js';
 import { estimateLitersPerHour, estimateLitersPer100Km } from '../fuel/instant-consumption.js';
 import { onViewChange } from '../core/view-router.js';
@@ -246,6 +247,7 @@ function ensureLayout() {
       <div id="ndv-top-info">
         <div id="ndv-speed-card"><strong id="ndv-speed-val">0</strong><span>km/sa</span><small id="ndv-speed-src"></small></div>
         <div id="ndv-limit-badge"><small id="ndv-limit-est"></small><span id="ndv-limit-val">--</span></div>
+        <div id="ndv-gear-badge" style="display:none"><strong id="ndv-gear-val">–</strong><small id="ndv-gear-note">vites</small></div>
       </div>
       <div id="ndv-camera-badge">● Radar</div>
       <button id="ndv-follow-btn" type="button" aria-label="Konuma dön">◎</button>
@@ -311,6 +313,12 @@ function injectCss() {
 #ndv-limit-badge{position:relative;width:54px;height:54px;border-radius:50%;background:#fff;border:5px solid #e02020;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px #0005}
 #ndv-limit-val{color:#111;font-weight:900;font-size:19px;line-height:1}
 #ndv-limit-est{position:absolute;top:-6px;right:-4px;font-size:13px;font-weight:900;color:#fff;text-shadow:0 0 3px #000,0 0 3px #000}
+#ndv-gear-badge{min-width:46px;height:50px;padding:0 7px;box-sizing:border-box;border-radius:14px;background:#0e1118eb;border:2px solid #ffffff40;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;white-space:nowrap}
+#ndv-gear-badge strong{font-size:23px;line-height:1;font-weight:900}
+#ndv-gear-badge small{margin-top:2px;font-size:9px;font-weight:800;color:#bbb;line-height:1}
+#ndv-gear-badge.up{border-color:#22c55e;background:#143d24f2}
+#ndv-gear-badge.down{border-color:#ff8a3d;background:#4a2408f2}
+#ndv-gear-badge:is(.up,.down) small{color:#fff;font-size:11px}
 #ndv-camera-badge{display:none;position:absolute;right:10px;bottom:120px;z-index:10;background:#dc2626e8;color:#fff;padding:7px 11px;border-radius:10px;font-size:12px;font-weight:800}
 #ndv-follow-btn,#ndv-voice-btn,#ndv-sat-btn,#ndv-fuel-btn,#ndv-traffic-btn,#ndv-base-btn{position:absolute;right:10px;z-index:15;width:46px;height:46px;border:0;border-radius:50%;background:#0e1118eb;color:#fff;font-size:21px}
 #ndv-follow-btn{bottom:10px}
@@ -422,6 +430,8 @@ function injectCss() {
 /* Yatay sürüş: dönüş kartı küçük, yarı saydam ve hız rozetlerinin YANINDA; harita görünür kalır. */
 @media(orientation:landscape) and (max-height:520px){
 #ndv-root #ndv-top-info{left:max(10px,env(safe-area-inset-left))}
+/* Dönüş kartına yer kalsın diye vites, hız rozetinin altında. */
+#ndv-root #ndv-gear-badge{position:absolute;top:72px;left:9px}
 /* Sağ kenarı ekran ortasındaki yolun soluna kadar gelir: rota çizgisi hiç örtülmez. */
 #ndv-root #ndv-turn-card,#ndv-root.ndv-fullscreen #ndv-turn-card{left:calc(max(10px,env(safe-area-inset-left)) + 136px);right:auto;top:max(10px,env(safe-area-inset-top));width:max-content;box-sizing:border-box;max-width:max(170px,calc(50% - max(10px,env(safe-area-inset-left)) - 136px - 26px));padding:6px 10px;gap:9px;border-radius:13px;background:#0e1118b8;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
 #ndv-root #ndv-turn-arrow{width:36px;height:36px;flex-basis:36px;font-size:23px;border-radius:10px}
@@ -1262,6 +1272,17 @@ function renderLimit(pos) {
   setText('ndv-stat-limit', limit ? `${limit.estimated ? '≈' : ''}${limit.value}` : '--');
   const over = limit && (pos.speedKmh || 0) > limit.value + OVER_TOLERANCE_KMH;
   el('ndv-speed-card')?.classList.toggle('over', Boolean(over));
+}
+
+/** Vites rozeti: şu anki vites; öneri varsa ok ve hedef vites. Araç verisi yokken gizlenir. */
+function renderGear({ active, ready, progress, gear, advice }) {
+  const badge = el('ndv-gear-badge');
+  if (!badge) return;
+  badge.style.display = active && isGearFeatureOn() ? 'flex' : 'none';
+  setText('ndv-gear-val', ready && gear !== null ? String(gear) : '–');
+  setText('ndv-gear-note', !ready ? `öğreniyor %${Math.round(progress * 100)}` : advice ? `${advice.type === 'up' ? '▲' : '▼'} ${advice.gear}` : 'vites');
+  badge.classList.toggle('up', advice?.type === 'up');
+  badge.classList.toggle('down', advice?.type === 'down');
 }
 
 /* Rota üstündeki limit tabelaları */
@@ -2205,6 +2226,9 @@ export async function initNavigationDriveView() {
       setText('ndv-stat-cons', per100 == null ? lph.toFixed(1) : per100.toFixed(1));
     }
   });
+
+  S.gearOff?.();
+  S.gearOff = onGearChange(renderGear);
 
   S.camOff?.();
   S.camOff = onCamerasUpdate(drawCameras);

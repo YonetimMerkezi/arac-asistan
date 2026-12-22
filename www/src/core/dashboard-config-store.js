@@ -6,10 +6,12 @@
  */
 
 import { Preferences } from '@capacitor/preferences';
-import { DEFAULT_WIDGET_ORDER } from '../obd/widget-registry.js';
+import { DEFAULT_WIDGET_ORDER, GEAR_WIDGET } from '../obd/widget-registry.js';
 import { logError, logInfo } from './logger.js';
 
 const STORAGE_KEY = 'sda_dashboard_config';
+/** Vites göstergesi mevcut panellere bir kez eklenir; kullanıcı kaldırırsa geri gelmez. */
+const GEAR_ADDED_KEY = 'sda_dashboard_gear_added';
 const DEFAULT_GAUGE_STYLE = 'analog-modern';
 const DEFAULT_GAUGE_SIZE = 'md';
 
@@ -80,6 +82,12 @@ export async function initDashboardConfigStore() {
     const { value } = await Preferences.get({ key: STORAGE_KEY });
     if (value) {
       current = normalizeConfig(JSON.parse(value));
+      const { value: gearAdded } = await Preferences.get({ key: GEAR_ADDED_KEY });
+      if (!gearAdded && current.widgets.length && !current.widgets.some((w) => w.pid === GEAR_WIDGET)) {
+        const after = Math.max(current.widgets.findIndex((w) => w.pid === '0C'), current.widgets.findIndex((w) => w.pid === '0D'));
+        const { gaugeStyle } = current.widgets[Math.max(0, after)];
+        current.widgets.splice(after + 1, 0, normalizeWidget({ pid: GEAR_WIDGET, gaugeStyle }));
+      }
       // Eski kayıtları tek seferde yeni şemaya geçir.
       await persist();
     }
@@ -87,6 +95,7 @@ export async function initDashboardConfigStore() {
     logError('dashboard-config-store', 'Panel yapılandırması okunamadı, varsayılana dönülüyor', error);
   }
 
+  await Preferences.set({ key: GEAR_ADDED_KEY, value: '1' }).catch(() => {});
   logInfo('dashboard-config-store', `${current.widgets.length} widget yüklendi`);
   return getDashboardConfig();
 }

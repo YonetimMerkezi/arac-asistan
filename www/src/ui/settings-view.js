@@ -25,6 +25,7 @@ import { getLastPosition } from '../core/gps-tracker.js';
 import { bindBackgroundServiceToggle, bindKeepAwakeToggle, bindOwnerNameInput, bindBootNotificationToggle, bindVehicleMarkerShapeSelector } from './settings-preferences-panel.js';
 import { bindBackupPanel } from './settings-backup-panel.js';
 import { updatePanelMarkup, bindUpdatePanel } from './settings-update-panel.js';
+import { gearPanelMarkup, bindGearPanel } from './settings-gear-panel.js';
 import { bindGreetingPanel } from './settings-greeting-panel.js';
 import { createCorridor, listCorridors, deleteCorridor } from '../data/corridor-repository.js';
 import { refreshCorridors } from '../maps/average-speed-corridor.js';
@@ -131,6 +132,7 @@ function render(container) {
           </span>
           <span class="sda-set-row__icon" style="color:var(--sda-text-muted);">${iconMarkup('chevron', { size: 20 })}</span>
         </button>`)}
+      ${gearPanelMarkup()}
     `)}
 
     ${sectionMarkup('set-look', 'Görünüm ve Birimler', 'palette', groupMarkup(`
@@ -242,6 +244,7 @@ function render(container) {
   bindBackupPanel(container);
   bindUpdatePanel(container);
   bindGreetingPanel(container);
+  bindGearPanel(container);
   bindCorridorForm(container);
   void renderCorridorList(container);
   bindSwitchRows(container);
