@@ -17,6 +17,8 @@ import { onStateChange as onBluetoothStateChange } from '../bluetooth/bluetooth-
 import { getUnits } from '../core/units-store.js';
 import { formatDistanceOrSpeed } from '../core/unit-conversion.js';
 import { logError, logWarn } from '../core/logger.js';
+import { SPEED_BANDS, colorForSpeed } from '../trip/speed-colors.js';
+import { completeTripRoute, completeOldTrips } from '../trip/trip-gap-filler.js';
 import { navigateTo, onViewChange } from '../core/view-router.js';
 
 /** @type {import('leaflet').Map|null} Rota haritasının Leaflet örneği - detay
@@ -42,7 +44,12 @@ export function initTripView() {
   }
 
   renderList();
-  onViewChange((view) => { if (view === 'trip' && viewMode === 'list') renderList(); });
+  onViewChange((view) => {
+    if (view !== 'trip') return;
+    if (viewMode === 'list') renderList();
+    // Konumu kesilmiş eski yolculuklar kara yolundan tamamlanır; değişen varsa liste yenilenir.
+    void completeOldTrips().then((changed) => { if (changed && viewMode === 'list') renderList(); });
+  });
 
   // Bağlantı kurulunca (yolculuk BAŞLAYABİLİR) ve kesilince (yolculuk
   // BİTER) listeyi tazele - böylece canlı kart doğru anda belirir/kaybolur.
@@ -188,6 +195,8 @@ function updateLiveTripCard(position) {
  */
 async function renderDetail(tripId) {
   if (!container) return;
+  if (navigator.onLine) await Promise.race([completeTripRoute(tripId), new Promise((resolve) => setTimeout(resolve, 6000))]);
+  if (viewMode !== 'detail') return;
   const { trip, points } = await getTripDetail(tripId);
   if (!trip) return;
 
@@ -201,8 +210,15 @@ async function renderDetail(tripId) {
       <div class="sda-card"><p class="sda-card__label">Azami Hız</p><p class="sda-card__value">${formatTripSpeed(trip.max_speed_kmh)}</p></div>
       <div class="sda-card"><p class="sda-card__label">Yakıt Maliyeti</p><p class="sda-card__value">${trip.fuel_cost ? `≈ ${trip.fuel_cost.toFixed(0)} ₺` : '—'}</p></div>
     </div>
-    ${points.length > 1 ? '<div data-trip-map style="height:280px; border-radius:var(--sda-radius-2); overflow:hidden; margin-bottom:var(--sda-space-4);"></div>' : ''}
-    <div style="position:relative; height:200px;"><canvas data-trip-chart></canvas></div>
+    ${points.length > 1 ? `
+    <div data-trip-map style="height:300px; border-radius:var(--sda-radius-2); overflow:hidden; margin-bottom:8px;"></div>
+    <div style="display:flex; flex-wrap:wrap; gap:4px 12px; margin-bottom:var(--sda-space-4); font-size:.78rem; color:var(--sda-text-muted);">
+      ${SPEED_BANDS.map((b) => `<span style="display:inline-flex; align-items:center; gap:5px;"><i style="width:16px; height:5px; border-radius:3px; background:${b.color};"></i>${b.label}</span>`).join('')}
+      <span>km/sa</span>
+      ${points.some((p) => p.estimated) ? '<span style="flex-basis:100%;">Kesik çizgi: konum alınamadı, kara yolundan tamamlandı.</span>' : ''}
+    </div>
+    <p class="sda-card__label">Hız grafiği</p>
+    <div style="position:relative; height:220px;"><canvas data-trip-chart></canvas></div>` : '<p class="sda-card__label">Bu yolculukta harita ve grafik için yeterli konum yok.</p>'}
     <div style="display:flex; gap: var(--sda-space-3); margin-top: var(--sda-space-4);">
       <button type="button" data-export="pdf" class="sda-nav-btn" style="background:var(--sda-accent-soft); flex:1;">PDF</button>
       <button type="button" data-export="excel" class="sda-nav-btn" style="background:var(--sda-accent-2-soft); flex:1;">Excel</button>
@@ -215,7 +231,7 @@ async function renderDetail(tripId) {
   if (canvas) {
     void import('../charts/trip-chart.js').then((chart) => {
       if (!canvas.isConnected) return;
-      chart.renderTripSpeedChart(canvas, points);
+      chart.renderTripSpeedChart(canvas, points, { averageKmh: trip.avg_speed_kmh, onSelect: (index) => showPointOnMap(points[index]) });
       destroyChart = () => chart.destroyTripChart(canvas);
     }).catch((error) => logError('trip-view', 'Hız grafiği çizilemedi', error));
   }
@@ -268,18 +284,28 @@ async function renderTripRouteMap(mapEl, points) {
   tripMap = L.map(mapEl, { zoomControl: true });
   offlineTileLayer({ attribution: '© OpenStreetMap katkıda bulunanlar' }).addTo(tripMap);
 
-  // Rota: her ardışık nokta çifti arasına, o segmentin hızına göre
-  // renklendirilmiş ayrı bir çizgi parçası çizilir - tek renkli tek çizgi
-  // yerine hız değişimini göz ile takip edilebilir kılar.
-  for (let i = 1; i < points.length; i++) {
-    const a = points[i - 1];
-    const b = points[i];
-    L.polyline([[a.latitude, a.longitude], [b.latitude, b.longitude]], {
-      color: colorForSpeed(b.speed_kmh),
-      weight: 5,
-      opacity: 0.85,
+  // Hıza göre renkli çizgi; altındaki koyu kontur açık renkleri haritada okunur kılar. Aynı renkteki ardışık
+  // parçalar tek çizgide birleşir (uzun yolculukta binlerce katman olmasın).
+  const canvasRenderer = L.canvas({ padding: 0.3 });
+  L.polyline(points.map((p) => [p.latitude, p.longitude]), { color: '#14171c', weight: 9, opacity: 0.55, renderer: canvasRenderer }).addTo(tripMap);
+  let run = null;
+  const drawRun = () => {
+    if (!run) return;
+    L.polyline(run.path, {
+      color: run.color, weight: 5, opacity: 1, renderer: canvasRenderer, lineCap: 'butt', ...(run.estimated ? { dashArray: '8 6' } : {}),
     }).addTo(tripMap);
+  };
+  for (let i = 1; i < points.length; i += 1) {
+    const [a, b] = [points[i - 1], points[i]];
+    const color = colorForSpeed(b.speed_kmh);
+    const estimated = Boolean(a.estimated || b.estimated);
+    if (!run || run.color !== color || run.estimated !== estimated) {
+      drawRun();
+      run = { color, estimated, path: [[a.latitude, a.longitude]] };
+    }
+    run.path.push([b.latitude, b.longitude]);
   }
+  drawRun();
 
   const flagIcon = (emoji) => L.divIcon({
     className: 'sda-trip-flag-marker',
@@ -308,17 +334,16 @@ async function renderTripRouteMap(mapEl, points) {
   setTimeout(() => tripMap?.invalidateSize(), 150);
 }
 
-/**
- * Hıza göre bir renk döndürür - rotayı görsel olarak "yavaş → hızlı" diye okunur kılar.
- * @param {number|null} kmh
- * @returns {string}
- */
-function colorForSpeed(kmh) {
-  if (kmh == null || kmh < 5) return '#8d99ae';   // duruyor/çok yavaş - gri
-  if (kmh < 30) return '#e63946';                  // yavaş (şehir içi/trafik) - kırmızı
-  if (kmh < 60) return '#f4a261';                  // orta - turuncu
-  if (kmh < 90) return '#2a9d8f';                   // hızlı - yeşil/teal
-  return '#264653';                                 // çok hızlı (otoyol) - koyu lacivert
+/** Grafikte dokunulan anın haritadaki yeri. */
+let cursor = null;
+async function showPointOnMap(point) {
+  if (!tripMap || !point) return;
+  const { default: L } = await import('leaflet');
+  if (!tripMap) return;
+  if (!cursor || cursor._map !== tripMap) {
+    cursor = L.circleMarker([point.latitude, point.longitude], { radius: 8, color: '#fff', weight: 3, fillColor: '#14171c', fillOpacity: 1 }).addTo(tripMap);
+  }
+  cursor.setLatLng([point.latitude, point.longitude]);
 }
 
 /**

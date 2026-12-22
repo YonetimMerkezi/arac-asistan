@@ -53,6 +53,8 @@ class SmartDriveForegroundService : Service() {
         const val ACTION_UPDATE_STATUS = "com.sedat.smartdriveai.UPDATE_STATUS"
         const val ACTION_QUIT = "com.sedat.smartdriveai.QUIT"
         const val ACTION_VEHICLE_STOP = "com.sedat.smartdriveai.VEHICLE_STOP"
+        const val ACTION_TRIP_START = "com.sedat.smartdriveai.TRIP_START"
+        const val ACTION_TRIP_STOP = "com.sedat.smartdriveai.TRIP_STOP"
         const val ACTION_NAV_START = "com.sedat.smartdriveai.NAV_START"
         const val ACTION_NAV_UPDATE = "com.sedat.smartdriveai.NAV_UPDATE"
         const val ACTION_NAV_STOP = "com.sedat.smartdriveai.NAV_STOP"
@@ -102,6 +104,8 @@ class SmartDriveForegroundService : Service() {
 
     private var vehicleMode = false
     private var navigationMode = false
+    /** Yolculuk kaydı: uygulama arka plandayken de konum alınır (kapalıyken yolculuk düz çizgi kalıyordu). */
+    private var tripMode = false
     private var vehicleText = "Araç bağlantısı bekleniyor..."
     private var navigationText = "Navigasyon sürüyor"
 
@@ -123,6 +127,8 @@ class SmartDriveForegroundService : Service() {
             ACTION_NAV_UPDATE -> { navigationText = text ?: navigationText; if (navigationMode) updateNotification() }
             ACTION_NAV_START -> { navigationMode = true; navigationText = text ?: navigationText; enterForeground() }
             ACTION_NAV_STOP -> { navigationMode = false; continueOrStop() }
+            ACTION_TRIP_START -> { tripMode = true; enterForeground() }
+            ACTION_TRIP_STOP -> { tripMode = false; continueOrStop() }
             ACTION_VEHICLE_STOP -> { vehicleMode = false; continueOrStop() }
             else -> { vehicleMode = true; vehicleText = text ?: vehicleText; enterForeground() }
         }
@@ -131,7 +137,7 @@ class SmartDriveForegroundService : Service() {
     }
 
     private fun continueOrStop() {
-        if (vehicleMode || navigationMode) { enterForeground(); return }
+        if (vehicleMode || navigationMode || tripMode) { enterForeground(); return }
         releaseWakeLock()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -142,16 +148,24 @@ class SmartDriveForegroundService : Service() {
         var type = 0
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val hasLocation = ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-            if (navigationMode && hasLocation) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            if ((navigationMode || tripMode) && hasLocation) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
             if (vehicleMode || type == 0) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
         }
-        try {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), type)
-            acquireWakeLock()
-        } catch (error: Exception) {
-            Log.w("SmartDriveService", "Ön plan servisi başlatılamadı", error)
-            stopSelf()
-        }
+        if (tryForeground(type)) return
+        // Android 14+: konum türü yalnızca uygulama öndeyken eklenebilir. Reddedilirse araç bağlantısı servisi yine de yaşasın.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && type and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION != 0 &&
+            tryForeground(ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        ) return
+        stopSelf()
+    }
+
+    private fun tryForeground(type: Int): Boolean = try {
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), type)
+        acquireWakeLock()
+        true
+    } catch (error: Exception) {
+        Log.w("SmartDriveService", "Ön plan servisi başlatılamadı (tür $type)", error)
+        false
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -227,7 +241,7 @@ class SmartDriveForegroundService : Service() {
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(if (navigationMode) "Navigasyon sürüyor" else "Smart Drive AI")
-            .setContentText(if (navigationMode) navigationText else vehicleText)
+            .setContentText(if (navigationMode) navigationText else if (tripMode) "Yolculuk kaydediliyor" else vehicleText)
             .setOnlyAlertOnce(true)
             .setSmallIcon(R.drawable.ic_stat_notify)
             .setOngoing(true)

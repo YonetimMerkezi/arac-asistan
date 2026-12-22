@@ -85,6 +85,8 @@ CREATE TABLE IF NOT EXISTS dtc_history (
 const ADDED_COLUMNS = [
   ['fuel_purchases', 'fuel_type', 'TEXT'],
   ['fuel_purchases', 'full_tank', 'INTEGER'],
+  ['trips', 'road_checked', 'INTEGER'], // boşlukları kara yolundan tamamlandı mı
+  ['trip_points', 'estimated', 'INTEGER'], // GPS değil, yoldan tamamlanan nokta
 ];
 
 async function addMissingColumns() {

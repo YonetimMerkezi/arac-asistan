@@ -47,6 +47,20 @@ export async function listFuelPurchases(limit = 100) {
 }
 
 /**
+ * Var olan bir yakıt kaydını değiştirir.
+ * @param {number} id
+ * @param {Omit<FuelPurchase, 'id'>} purchase
+ */
+export async function updateFuelPurchase(id, purchase) {
+  await getDb().run(
+    `UPDATE fuel_purchases SET purchased_at = ?, liters = ?, amount = ?, odometer_km = ?, price_per_liter = ?,
+     fuel_type = ?, full_tank = ? WHERE id = ?`,
+    [purchase.purchased_at, purchase.liters, purchase.amount, purchase.odometer_km ?? null, purchase.price_per_liter ?? null,
+      purchase.fuel_type ?? null, purchase.full_tank ? 1 : 0, id],
+  );
+}
+
+/**
  * Bir yakıt alım kaydını siler.
  * @param {number} id
  * @returns {Promise<void>}

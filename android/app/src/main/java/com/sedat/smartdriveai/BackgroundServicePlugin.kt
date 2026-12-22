@@ -107,4 +107,31 @@ class BackgroundServicePlugin : Plugin() {
         result.put("enabled", BootPreference.isAutoStartEnabled(context))
         call.resolve(result)
     }
+
+    /**
+     * Yolculuk kaydı başladı/bitti: sürerken konum eklentisi arka planda GPS'i kapatmaz (scripts/patch-geolocation.js)
+     * ve ön plan servisi konum türüyle çalışır.
+     */
+    @PluginMethod
+    fun setTripTracking(call: PluginCall) {
+        setTripState(call.getBoolean("active") ?: false)
+        call.resolve()
+    }
+
+    private fun setTripState(active: Boolean) {
+        System.setProperty("sda.tripActive", if (active) "1" else "0")
+        val intent = Intent(context, SmartDriveForegroundService::class.java).apply {
+            action = if (active) SmartDriveForegroundService.ACTION_TRIP_START else SmartDriveForegroundService.ACTION_TRIP_STOP
+        }
+        try {
+            if (active) androidx.core.content.ContextCompat.startForegroundService(context, intent) else context.startService(intent)
+        } catch (e: Exception) {
+            android.util.Log.w("BackgroundService", "Yolculuk servisi değiştirilemedi", e)
+        }
+    }
+
+    override fun handleOnDestroy() {
+        if (System.getProperty("sda.tripActive") == "1") setTripState(false)
+        super.handleOnDestroy()
+    }
 }

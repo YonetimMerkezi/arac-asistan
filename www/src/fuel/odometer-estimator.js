@@ -30,12 +30,15 @@ const STORAGE_KEY = 'sda_odometer_baseline';
  * Kullanıcının o anki gerçek kilometre sayacı değerini taban olarak kaydeder.
  * (Ayarlar ekranından - Faz 9 - çağrılması beklenir, ama API şimdiden hazır.)
  * @param {number} km
+ * @param {number} [at] - Değerin okunduğu an. Kayıtlı tabandan eskiyse (geçmiş tarihli yakıt fişi) yok sayılır.
  * @returns {Promise<void>}
  */
-export async function setOdometerBaseline(km) {
+export async function setOdometerBaseline(km, at = Date.now()) {
   /** @type {OdometerBaseline} */
-  const baseline = { km, setAt: Date.now() };
+  const baseline = { km, setAt: at };
   try {
+    const { value } = await Preferences.get({ key: STORAGE_KEY });
+    if (value && at < JSON.parse(value).setAt) return;
     await Preferences.set({ key: STORAGE_KEY, value: JSON.stringify(baseline) });
     logInfo('odometer-estimator', `Taban km kaydedildi: ${km}`);
   } catch (error) {

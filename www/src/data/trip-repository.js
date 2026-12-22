@@ -25,6 +25,7 @@ import { logError } from '../core/logger.js';
  * @property {number} longitude
  * @property {number|null} speed_kmh
  * @property {number} recorded_at
+ * @property {number|null} estimated - 1: GPS değil, kara yolundan tamamlandı
  */
 
 export async function createTrip(startTime) {
@@ -87,10 +88,34 @@ export async function getTripDetail(tripId) {
   const tripResult = await db.query('SELECT * FROM trips WHERE id = ?', [tripId]);
   const trip = tripResult.values?.[0] ?? null;
   const pointsResult = await db.query(
-    'SELECT latitude, longitude, speed_kmh, recorded_at FROM trip_points WHERE trip_id = ? ORDER BY recorded_at ASC',
+    'SELECT latitude, longitude, speed_kmh, recorded_at, estimated FROM trip_points WHERE trip_id = ? ORDER BY recorded_at ASC',
     [tripId],
   );
   return { trip, points: pointsResult.values ?? [] };
+}
+
+/** Boşlukları henüz kara yolundan tamamlanmamış son yolculuklar. */
+export async function listTripsWithoutRoadCheck(limit = 30) {
+  const result = await getDb().query(
+    'SELECT id FROM trips WHERE end_time IS NOT NULL AND road_checked IS NULL ORDER BY start_time DESC LIMIT ?',
+    [limit],
+  );
+  return result.values ?? [];
+}
+
+/** Yoldan tamamlanan noktaları ve düzelen mesafeyi tek işlemde yazar. */
+export async function saveRoadRoute(trip, points, distanceKm) {
+  const ratio = trip.distance_km > 0 ? distanceKm / trip.distance_km : 1;
+  await getDb().executeSet([
+    ...points.map((p) => ({
+      statement: 'INSERT INTO trip_points (trip_id, latitude, longitude, speed_kmh, recorded_at, estimated) VALUES (?, ?, ?, ?, ?, 1)',
+      values: [trip.id, p.latitude, p.longitude, p.speed_kmh, p.recorded_at],
+    })),
+    {
+      statement: 'UPDATE trips SET distance_km = ?, avg_speed_kmh = ?, fuel_cost = ?, road_checked = 1 WHERE id = ?',
+      values: [distanceKm, (trip.avg_speed_kmh ?? 0) * ratio, trip.fuel_cost == null ? null : trip.fuel_cost * ratio, trip.id],
+    },
+  ], true);
 }
 
 export async function deleteTrip(tripId) {

@@ -13,7 +13,8 @@
  * `timeout` değerine bağlar (gps-tracker.js: 1000 ms).
  *
  * İkinci yama: eklenti, uygulama ön plandan çıkınca (küçük pencereye geçince bile) konumu kapatıyordu.
- * Navigasyon sürerken (NavigationPipPlugin.kt "sda.navActive" özelliğini 1 yapar) kapatmaz. Betik hiçbir zaman derlemeyi
+ * Navigasyon (NavigationPipPlugin.kt "sda.navActive") ya da yolculuk kaydı (BackgroundServicePlugin.kt "sda.tripActive")
+ * sürerken kapatmaz. Betik hiçbir zaman derlemeyi
  * kırmaz: kalıp bulunamazsa (paket sürümü değişti) yalnızca uyarı yazar.
  * ---------------------------------------------------------------------------
  */
@@ -31,10 +32,10 @@ const PATCHES = [
   },
   {
     file: `${DIR}GeolocationPlugin.java`,
-    marker: 'smart-drive-ai: navigasyon',
+    marker: 'smart-drive-ai: navigasyon ve yolculuk',
     from: '        implementation.clearLocationUpdates();\n    }\n\n    @Override\n    protected void handleOnResume()',
-    to: '        if (!"1".equals(System.getProperty("sda.navActive"))) /* smart-drive-ai: navigasyon */ implementation.clearLocationUpdates();\n    }\n\n    @Override\n    protected void handleOnResume()',
-    done: 'Navigasyon sürerken arka planda konum açık kalacak.',
+    to: '        if (!"1".equals(System.getProperty("sda.navActive")) && !"1".equals(System.getProperty("sda.tripActive"))) /* smart-drive-ai: navigasyon ve yolculuk */ implementation.clearLocationUpdates();\n    }\n\n    @Override\n    protected void handleOnResume()',
+    done: 'Navigasyon ve yolculuk kaydı sürerken arka planda konum açık kalacak.',
   },
 ];
 

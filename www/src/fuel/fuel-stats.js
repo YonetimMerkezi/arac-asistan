@@ -13,7 +13,10 @@ const MIN_KM = 50;
  * @param {number} [now]
  */
 export function computeFuelStats(purchases, now = Date.now()) {
-  const rows = [...purchases].sort((a, b) => a.purchased_at - b.purchased_at);
+  // Aynı güne yazılan kayıtlar kilometreye göre sıralanır.
+  const day = (t) => new Date(t).setHours(0, 0, 0, 0);
+  const rows = [...purchases].sort((a, b) => day(a.purchased_at) - day(b.purchased_at)
+    || (a.odometer_km && b.odometer_km ? a.odometer_km - b.odometer_km : 0) || a.purchased_at - b.purchased_at);
 
   const byType = new Map();
   for (const row of rows) {
@@ -41,7 +44,7 @@ export function computeFuelStats(purchases, now = Date.now()) {
   const withKm = rows.filter((r) => r.odometer_km);
   const [first, last] = [withKm[0], withKm[withKm.length - 1]];
   const km = first ? last.odometer_km - first.odometer_km : 0;
-  const spent = first ? rows.filter((r) => r.purchased_at > first.purchased_at && r.purchased_at <= last.purchased_at).reduce((s, r) => s + r.amount, 0) : 0;
+  const spent = first ? rows.slice(rows.indexOf(first) + 1, rows.indexOf(last) + 1).reduce((s, r) => s + r.amount, 0) : 0;
 
   const month = new Date(now);
   const monthStart = new Date(month.getFullYear(), month.getMonth(), 1).getTime();

@@ -133,6 +133,31 @@ export async function notifyVehicleConnected(deviceName) {
   }
 }
 
+let tripTracking = false;
+
+/**
+ * Yolculuk kaydı sürerken konum, uygulama arka plandayken de alınsın.
+ * @param {boolean} active
+ */
+export async function setTripTracking(active) {
+  if (active === tripTracking) return;
+  tripTracking = active;
+  await sendTripTracking();
+}
+
+async function sendTripTracking() {
+  try {
+    await BackgroundService.setTripTracking({ active: tripTracking });
+  } catch (error) {
+    logInfo('background-service', 'Arka planda yolculuk konumu ayarlanamadı', error);
+  }
+}
+
+// Android, konum servisini yalnızca uygulama öndeyken başlatır: araca arka planda bağlanıldıysa öne gelince yeniden istenir.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && tripTracking) void sendTripTracking();
+});
+
 export function isBackgroundServiceRunning() {
   return isRunning;
 }

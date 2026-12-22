@@ -10,6 +10,10 @@
 
 import { onStateChange as onBluetoothStateChange } from '../bluetooth/bluetooth-manager.js';
 import { onPosition } from '../core/gps-tracker.js';
+import { setTripTracking } from '../core/background-service.js';
+import { getLivePidValue, onLiveDataChange } from '../core/vehicle-live-data-store.js';
+import { queryPid } from '../obd/elm327.js';
+import { completeTripRoute } from './trip-gap-filler.js';
 import { computeFuelStats } from '../fuel/fuel-stats.js';
 import { listFuelPurchases } from '../data/fuel-repository.js';
 import { syncReminders } from '../maintenance/maintenance-reminder.js';
@@ -30,6 +34,10 @@ const CHECKPOINT_MS = 30000;
 const MIN_STEP_KM = 0.008;
 /** İki nokta arası bu hızdan fazlasını gerektiren sıçramalar mesafeye eklenmez (km/s). */
 const MAX_PLAUSIBLE_KMH = 220;
+/** Konum bu süreden uzun kesildiyse aradaki yol, aracın kendi hızından (OBD) hesaplanır; düz çizgi kısa kalır. */
+const POSITION_GAP_MS = 15000;
+/** Araç bu kadar süre hiç hareket etmezse (park, adaptör takılı) arka planda konum bırakılır. */
+const IDLE_RELEASE_MS = 15 * 60 * 1000;
 
 /**
  * @typedef {Object} ActiveTripState
@@ -39,6 +47,9 @@ const MAX_PLAUSIBLE_KMH = 220;
  * @property {number} maxSpeedKmh
  * @property {number} fuelUsedLiters
  * @property {{lat: number, lng: number, at: number}|null} anchor - Mesafenin en son sayıldığı nokta.
+ * @property {number} obdKm - Son çapadan beri OBD hızından hesaplanan yol.
+ * @property {number} obdAt - Son OBD hız ölçümünün zamanı.
+ * @property {number} movedAt - Son hareket zamanı.
  * @property {number} lastPointAt - Son saklanan GPS noktasının zamanı.
  * @property {{at: number, distanceKm: number, maxSpeedKmh: number}|null} gap - Bağlantı koptuğu andaki durum.
  * @property {{lat:number,lng:number,speedKmh:number,at:number}[]} pendingPoints
@@ -48,6 +59,7 @@ const MAX_PLAUSIBLE_KMH = 220;
 /** @type {ActiveTripState|null} */
 let active = null;
 let unsubscribePosition = null;
+let unsubscribeSpeed = null;
 let fuelSampleInterval = null;
 let gapTimer = null;
 let checkpointTimer = null;
@@ -101,6 +113,9 @@ function startTrip() {
     maxSpeedKmh: 0,
     fuelUsedLiters: 0,
     anchor: null,
+    obdKm: 0,
+    obdAt: 0,
+    movedAt: Date.now(),
     lastPointAt: 0,
     gap: null,
     pendingPoints: [],
@@ -108,6 +123,8 @@ function startTrip() {
   };
 
   unsubscribePosition = onPosition(handleTripPosition);
+  unsubscribeSpeed = onLiveDataChange(handleObdSpeed);
+  void setTripTracking(true);
   startFuelSampling();
   checkpointTimer = setInterval(checkpoint, CHECKPOINT_MS);
   logInfo('trip-recorder', 'Aday yolculuk başladı; 50 m hareket bekleniyor.');
@@ -159,6 +176,7 @@ function summaryOf(state, endedAt) {
 }
 
 function checkpoint() {
+  if (active && Date.now() - active.movedAt > IDLE_RELEASE_MS) void setTripTracking(false);
   if (!active || active.tripId == null || active.gap) return;
   updateTripSummary(active.tripId, summaryOf(active, Date.now())).catch((error) => {
     logWarn('trip-recorder', 'Ara kayıt yazılamadı', error);
@@ -203,6 +221,9 @@ async function stopTrip() {
 
   unsubscribePosition?.();
   unsubscribePosition = null;
+  unsubscribeSpeed?.();
+  unsubscribeSpeed = null;
+  void setTripTracking(false);
   stopFuelSampling();
 
   // Araç 50 m bile gitmediyse DB'de hiçbir satır oluşturulmaz.
@@ -222,6 +243,7 @@ async function stopTrip() {
       fuel_cost: costPerKm === null ? null : round2(finished.distanceKm * costPerKm),
     });
     void syncReminders();
+    void completeTripRoute(tripId);
     logInfo('trip-recorder', `Yolculuk bitti (id: ${tripId}, ${round2(finished.distanceKm)} km)`);
   } catch (error) {
     logError('trip-recorder', 'Yolculuk özeti kaydedilemedi', error);
@@ -258,18 +280,38 @@ function handleTripPosition(position) {
 /** Kat edilen yolu ekler; araç dururken GPS oynaması mesafe ve sahte yolculuk üretmez. */
 function addDistance(state, position, now) {
   const here = { lat: position.latitude, lng: position.longitude, at: now };
-  if (!state.anchor) { state.anchor = here; return; }
+  const setAnchor = () => { state.anchor = here; state.obdKm = 0; };
+  if (!state.anchor) { setAnchor(); return; }
 
-  if (position.speedSource === 'obd' && position.speedKmh === 0) { state.anchor = here; return; }
+  const gapMs = now - state.anchor.at;
+  if (gapMs < POSITION_GAP_MS && position.speedSource === 'obd' && position.speedKmh === 0) { setAnchor(); return; }
 
   const stepKm = haversineDistanceKm(state.anchor.lat, state.anchor.lng, here.lat, here.lng);
   const slow = (position.speedKmh || 0) < 3;
   const noiseKm = slow ? Math.max(MIN_STEP_KM, (Number(position.accuracy) || 0) / 1000) : MIN_STEP_KM;
   if (stepKm < noiseKm) return; // çapa yerinde kalır: gerçek yavaş ilerleme birikince sayılır
 
-  const hours = Math.max(1, now - state.anchor.at) / 3600000;
-  if (stepKm / hours <= MAX_PLAUSIBLE_KMH) state.distanceKm += stepKm;
-  state.anchor = here;
+  const hours = Math.max(1, gapMs) / 3600000;
+  if (stepKm / hours <= MAX_PLAUSIBLE_KMH) {
+    state.distanceKm += gapMs > POSITION_GAP_MS ? Math.max(stepKm, state.obdKm) : stepKm;
+  }
+  setAnchor();
+  markMoving(state);
+}
+
+function markMoving(state) {
+  state.movedAt = Date.now();
+  if (!state.gap) void setTripTracking(true);
+}
+
+/** Aracın hızından yol: konum kesikken mesafe bununla doğru kalır. */
+function handleObdSpeed(pid, entry) {
+  if (!active || pid !== '0D' || !Number.isFinite(entry.value)) return;
+  const elapsed = entry.updatedAt - active.obdAt;
+  // Uzun aralıkta hız bilinmiyor demektir; varsayımla yol eklenmez.
+  if (active.obdAt && elapsed > 0 && elapsed <= 10000) active.obdKm += entry.value * (elapsed / 3600000);
+  active.obdAt = entry.updatedAt;
+  if (entry.value > 5) markMoving(active);
 }
 
 function startFuelSampling() {
@@ -281,6 +323,7 @@ function startFuelSampling() {
     if (!active || sampleInFlight) return;
     sampleInFlight = true;
     try {
+      if (!getLivePidValue('0D')) await queryPid('0D'); // Panel kapalıyken de hız (yol hesabı) sürsün
       const litersPerHour = await readLitersPerHour();
       const now = Date.now();
       // Okuma gecikebilir: sabit aralık değil, gerçekten geçen süre kullanılır (uyku sonrası en çok 15 sn).
