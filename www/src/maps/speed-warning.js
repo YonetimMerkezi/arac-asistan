@@ -10,10 +10,12 @@
  *
  *  - Limit DEĞİŞİNCE bilgi verir ("Hız sınırı saatte 70 kilometre.")
  *  - Limit AŞILINCA uyarır; aşım sürerse aralıklarla yineler.
+ * Bip uyarısı (core/beeper.js) aynı limit ve aynı yavaşlama süresiyle buradan beslenir.
  * ---------------------------------------------------------------------------
  */
 
 import { speak } from '../voice/tts.js';
+import { updateSpeedBeep } from '../core/beeper.js';
 
 /** @type {number} GPS dalgalanması payı: hız limitin bu kadar (km/h) üstüne çıkınca aşım sayılır. */
 export const OVER_TOLERANCE_KMH = 3;
@@ -62,13 +64,19 @@ export const spokenLimit = (limit) => `saatte ${limit} kilometre`;
 export function updateSpeedWarning({ limit, estimated = false, speedKmh, repeat = true }) {
   const now = Date.now();
   if (limit !== candidate.limit) candidate = { limit, since: now };
-  if (limit === null || now - candidate.since < SETTLE_MS) return;
+  if (limit === null || now - candidate.since < SETTLE_MS) {
+    if (limit === null) updateSpeedBeep({ limit: null, speedKmh, tolerance: OVER_TOLERANCE_KMH });
+    return;
+  }
 
   if (limit !== settledLimit) {
     settledLimit = limit;
     violationActive = false; // yeni yol kesimi, aşım durumu sıfırlanır
     graceUntil = now + SLOWDOWN_GRACE_MS;
   }
+  // Limit düştüğünde yavaşlama süresi dolana kadar aşım bipi çalmaz.
+  const slowing = now < graceUntil && speedKmh > limit + OVER_TOLERANCE_KMH;
+  updateSpeedBeep({ limit: slowing ? null : limit, speedKmh, tolerance: OVER_TOLERANCE_KMH });
 
   if (limit !== lastAnnouncedLimit) {
     if (!estimated) {

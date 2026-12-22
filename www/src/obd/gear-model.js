@@ -150,8 +150,8 @@ export class GearModel {
 
 /** Yakıta göre devir eşikleri: dizel düşük devirde daha güçlüdür. */
 const LIMITS = {
-  petrol: { upFrom: 2300, upLands: 1500, strained: 1400, lugging: 1050, downLands: 1450 },
-  diesel: { upFrom: 2000, upLands: 1300, strained: 1250, lugging: 950, downLands: 1280 },
+  petrol: { upFrom: 2300, upLands: 1500, strained: 1900, lugging: 1250, downLands: 1600 },
+  diesel: { upFrom: 2000, upLands: 1300, strained: 1600, lugging: 1100, downLands: 1400 },
 };
 
 /**
@@ -177,10 +177,11 @@ export function adviseGear({ model, gear, rpm, speed, load, accel, diesel }) {
     return target ? { type: 'up', gear: target } : null;
   }
 
-  // Yavaşlayıp duran araçta (ayak gazda değil) "düşür" denmez.
-  const pulling = load === null ? accel > -0.5 : load >= 35;
-  const strained = load !== null && rpm < lim.strained && load >= 70;
-  if (gear > 2 && accel > -3 && pulling && (strained || rpm < lim.lugging)) {
+  // Motor boğuluyor: devir düşük (gaza basılmasa da; frenle duran araçta değil, orada zaten debriyaja basılır).
+  const lugging = rpm < lim.lugging && accel > -4;
+  // Güç yetmiyor: yokuş ya da sollama; yüksek yükte düşük devir ve araç hızlanamıyor.
+  const strained = load !== null && load >= 75 && rpm < lim.strained && accel < 1;
+  if (gear > 2 && (lugging || strained)) {
     const lower = [...model.gears.keys()].filter((g) => g < gear && g >= 2).sort((a, b) => b - a);
     const target = lower.find((g) => model.rpmIn(g, speed) >= lim.downLands) ?? lower[lower.length - 1];
     if (target && model.rpmIn(target, speed) < 3500) return { type: 'down', gear: target };

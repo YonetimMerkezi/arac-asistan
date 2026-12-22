@@ -45,10 +45,14 @@ const buildOptions = {
   define: { __APP_BUILD__: JSON.stringify(process.env.APP_BUILD || '0') },
 };
 
-/** ui/icons.js'e eklenip yazı tipine konmamış simge ekranda yazı olarak görünür: derlemede yakalanır. */
+/** ui/icons.js'e ya da stil dosyalarına (content) eklenip yazı tipine konmamış simge ekranda yazı olarak görünür: derlemede yakalanır. */
 function checkIcons() {
   const map = fs.readFileSync(path.join(__dirname, 'www/src/ui/icons.js'), 'utf8').split('const ICON_MAP')[1].split('};')[0];
   const used = [...map.matchAll(/:\s*'([a-z0-9_]+)'/g)].map((m) => m[1]);
+  const styles = path.join(__dirname, 'www/src/ui/styles');
+  for (const file of fs.readdirSync(styles)) {
+    used.push(...[...fs.readFileSync(path.join(styles, file), 'utf8').matchAll(/content:\s*['"]([a-z0-9_]+)['"]/g)].map((m) => m[1]));
+  }
   const inFont = new Set(fs.readFileSync(path.join(__dirname, 'www/assets/fonts/simgeler.txt'), 'utf8').split(/\s+/));
   const missing = used.filter((name) => !inFont.has(name));
   if (missing.length) throw new Error(`Simge yazı tipinde eksik: ${missing.join(', ')} (scripts/simge-yazitipi.py çalıştırın)`);

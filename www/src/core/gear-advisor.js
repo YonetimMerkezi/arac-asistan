@@ -13,6 +13,7 @@ import { Preferences } from '@capacitor/preferences';
 import { GearModel, adviseGear } from '../obd/gear-model.js';
 import { onLiveDataChange, getLivePidValue } from './vehicle-live-data-store.js';
 import { speak, isSpeaking } from '../voice/tts.js';
+import { beepGear } from './beeper.js';
 import { logInfo, logWarn } from './logger.js';
 
 const SETTINGS_KEY = 'sda_gear_settings';
@@ -24,10 +25,16 @@ const PAIR_MS = 700;
 const INACTIVE_MS = 4000;
 const SAVE_EVERY_MS = 30000;
 /** Öneri ancak bu kadar süre değişmeden geçerli kalırsa söylenir. */
-const HOLD_MS = { up: 3000, down: 1500 };
+const HOLD_MS = { up: 3000, down: 1200 };
 /** İki sesli öneri arası en az süre; aynı öneri uygulanmazsa en erken bu kadar sonra yinelenir. */
 const MIN_GAP_MS = 8000;
 const REPEAT_MS = 60000;
+/** Öneri uygulanana kadar bip bu aralıkla, en çok bu kadar kez yinelenir. */
+const BEEP_GAP_MS = 2500;
+const BEEP_COUNT = 4;
+const UP_AFTER_DOWN_MS = 15000;
+/** Bip ile sözün üst üste binmemesi için söz bu kadar sonra başlar. */
+const SPEAK_AFTER_BEEP_MS = 450;
 
 const TO_GEAR = ['', 'bire', 'ikiye', 'üçe', 'dörde', 'beşe', 'altıya'];
 const ORDINAL = ['', 'Birinci', 'İkinci', 'Üçüncü', 'Dördüncü', 'Beşinci', 'Altıncı'];
@@ -61,6 +68,8 @@ let speeds = [];
 let candidate = { key: '', since: 0 };
 let lastSpoken = { key: '', at: 0 };
 let announcedGear = null;
+let lastDownAt = 0;
+let beeps = { key: '', count: 0, at: 0 };
 
 export const isGearFeatureOn = () => settings.transmission === 'manual';
 export const getGearSettings = () => ({ ...settings });
@@ -153,15 +162,26 @@ function onSample() {
   while (speeds.length > 2 && at - speeds[1].at >= 2500) speeds.shift();
   const span = (at - speeds[0].at) / 1000;
   const accel = span >= 1 ? (speed - speeds[0].speed) / span : 0;
-  const raw = adviseGear({ model, gear, rpm, speed, load: getLivePidValue('04')?.value ?? null, accel, diesel: settings.fuel === 'diesel' });
+  let raw = adviseGear({ model, gear, rpm, speed, load: getLivePidValue('04')?.value ?? null, accel, diesel: settings.fuel === 'diesel' });
 
+  // Az önce düşürülen vites hemen geri artırtılmasın (yokuşta bir düşür bir artır demesin).
+  if (raw?.type === 'up' && at - lastDownAt < UP_AFTER_DOWN_MS) raw = null;
   const key = raw ? `${raw.type}${raw.gear}` : '';
   if (key !== candidate.key) candidate = { key, since: at };
   const due = raw && at - candidate.since >= HOLD_MS[raw.type];
+  if (due && raw.type === 'down') lastDownAt = at;
   const advice = due ? { type: raw.type, gear: shown(raw.gear) } : null;
 
   emit({ active: true, ready: model.ready, progress: model.progress, gear: shown(gear), advice });
+  beepAdvice(due ? key : '', raw?.type, at);
   if (gear !== null) speakGear(shown(gear), advice, gear, at);
+}
+
+function beepAdvice(key, type, at) {
+  if (key !== beeps.key) beeps = { key, count: 0, at: 0 };
+  if (!key || beeps.count >= BEEP_COUNT || at - beeps.at < BEEP_GAP_MS) return;
+  beeps = { key, count: beeps.count + 1, at };
+  beepGear(type);
 }
 
 function speakGear(gear, advice, rawGear, at) {
@@ -171,7 +191,8 @@ function speakGear(gear, advice, rawGear, at) {
     if (at - lastSpoken.at >= (key === lastSpoken.key ? REPEAT_MS : MIN_GAP_MS)) {
       lastSpoken = { key, at };
       announcedGear = gear;
-      void speak(`Vitesi ${advice.type === 'up' ? 'artır' : 'düşür'}, ${TO_GEAR[advice.gear]} geç.`);
+      const text = `Vitesi ${advice.type === 'up' ? 'artır' : 'düşür'}, ${TO_GEAR[advice.gear]} geç.`;
+      setTimeout(() => void speak(text), SPEAK_AFTER_BEEP_MS);
       return;
     }
   }

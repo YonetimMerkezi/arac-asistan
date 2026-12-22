@@ -127,7 +127,8 @@ export function initDashboardView() {
   onEcuStatusChange(() => updateConnectionChip());
 
   let gearShown = isGearFeatureOn();
-  onGearChange(({ active, gear }) => {
+  onGearChange(({ active, gear, advice }) => {
+    showGearAdvice(active ? advice : null);
     if (active && gear !== null) pushGaugeValue(GEAR_WIDGET, gear, '');
     else if (lastUpdateAt.delete(GEAR_WIDGET)) refreshGaugeStates(); // debriyaj/boş vites: "--"
     if (gearShown !== isGearFeatureOn()) { gearShown = isGearFeatureOn(); if (!editMode) applySupportedPidVisibility(); }
@@ -138,6 +139,16 @@ export function initDashboardView() {
   if (getBluetoothState().status === 'connected') {
     void startPolling();
   }
+}
+
+/** Vites kartı: öneri varken yanıp söner ve hedef vitesi gösterir. */
+function showGearAdvice(advice) {
+  const card = viewContainer?.querySelector(`[data-pid-card="${GEAR_WIDGET}"]`);
+  if (!card) return;
+  card.classList.toggle('sda-gear-up', advice?.type === 'up');
+  card.classList.toggle('sda-gear-down', advice?.type === 'down');
+  const text = advice ? `${advice.type === 'up' ? '▲' : '▼'} ${advice.gear}` : '';
+  if (card.dataset.gearAdvice !== text) card.dataset.gearAdvice = text;
 }
 
 /**

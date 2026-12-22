@@ -319,9 +319,12 @@ function injectCss() {
 #ndv-gear-badge{min-width:46px;height:50px;padding:0 7px;box-sizing:border-box;border-radius:14px;background:#0e1118eb;border:2px solid #ffffff40;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;white-space:nowrap}
 #ndv-gear-badge strong{font-size:23px;line-height:1;font-weight:900}
 #ndv-gear-badge small{margin-top:2px;font-size:9px;font-weight:800;color:#bbb;line-height:1}
-#ndv-gear-badge.up{border-color:#22c55e;background:#143d24f2}
-#ndv-gear-badge.down{border-color:#ff8a3d;background:#4a2408f2}
-#ndv-gear-badge:is(.up,.down) small{color:#fff;font-size:11px}
+#ndv-gear-badge:is(.up,.down){min-width:62px;height:62px;border-width:3px;animation:ndvgear .7s steps(1) infinite}
+#ndv-gear-badge.up{--gear:#22c55e;--gear-ink:#04210f}
+#ndv-gear-badge.down{--gear:#ff8a3d;--gear-ink:#2a1200}
+#ndv-gear-badge:is(.up,.down) strong{font-size:18px}
+#ndv-gear-badge:is(.up,.down) small{color:inherit;font-size:21px;font-weight:900}
+@keyframes ndvgear{0%{background:var(--gear);border-color:#fff;color:var(--gear-ink)}50%{background:#0e1118;border-color:var(--gear);color:#fff}}
 #ndv-camera-badge{display:none;position:absolute;right:10px;bottom:120px;z-index:10;background:#dc2626e8;color:#fff;padding:7px 11px;border-radius:10px;font-size:12px;font-weight:800}
 #ndv-follow-btn,#ndv-voice-btn,#ndv-sat-btn,#ndv-fuel-btn,#ndv-traffic-btn,#ndv-base-btn{position:absolute;right:10px;z-index:15;width:46px;height:46px;border:0;border-radius:50%;background:#0e1118eb;color:#fff;font-size:21px}
 #ndv-follow-btn{bottom:10px}

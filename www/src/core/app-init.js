@@ -38,6 +38,7 @@ import { initAiView } from '../ui/ai-view.js';
 import { initSettingsView } from '../ui/settings-view.js';
 import { startUpdateAutoCheck } from '../ui/settings-update-panel.js';
 import { initFavoriteBrandsStore } from './favorite-brands-store.js';
+import { initBeeper } from './beeper.js';
 import { initGearAdvisor } from './gear-advisor.js';
 import { initStationBrandStore } from '../maps/station-brand-store.js';
 import { initFuelStationCache } from '../maps/fuel-station-cache.js';
@@ -102,6 +103,7 @@ async function bootstrap() {
     await step('birimler', initUnitsStore);
     await step('ses', initTts);
     await step('panel düzeni', initDashboardConfigStore);
+    await step('bip', initBeeper);
     await step('vites', initGearAdvisor);
     await step('favori markalar', initFavoriteBrandsStore);
     await step('istasyon düzenlemeleri', initStationBrandStore);

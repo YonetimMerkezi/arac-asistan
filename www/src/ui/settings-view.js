@@ -26,6 +26,7 @@ import { bindBackgroundServiceToggle, bindKeepAwakeToggle, bindOwnerNameInput, b
 import { bindBackupPanel } from './settings-backup-panel.js';
 import { updatePanelMarkup, bindUpdatePanel } from './settings-update-panel.js';
 import { gearPanelMarkup, bindGearPanel } from './settings-gear-panel.js';
+import { beepPanelMarkup, bindBeepPanel } from './settings-beep-panel.js';
 import { bindGreetingPanel } from './settings-greeting-panel.js';
 import { createCorridor, listCorridors, deleteCorridor } from '../data/corridor-repository.js';
 import { refreshCorridors } from '../maps/average-speed-corridor.js';
@@ -169,7 +170,7 @@ function render(container) {
         <summary>Karşılamada neler söylensin?</summary>
         <div data-greeting-fields-list></div>
       </details>
-    `))}
+    `) + beepPanelMarkup())}
 
     ${sectionMarkup('set-app', 'Uygulama', 'system', groupMarkup(`
       ${rowMarkup({ title: 'Otomatik bağlantı', desc: 'Ekran kilitliyken veya arka plandayken de araç bağlantısı ve sesli uyarılar korunmaya çalışılır (pili daha çok tüketir)', isSwitch: true, control: switchMarkup('data-bg-service-toggle') })}
@@ -246,6 +247,7 @@ function render(container) {
   bindUpdatePanel(container);
   bindGreetingPanel(container);
   bindGearPanel(container);
+  bindBeepPanel(container);
   bindCorridorForm(container);
   void renderCorridorList(container);
   bindSwitchRows(container);

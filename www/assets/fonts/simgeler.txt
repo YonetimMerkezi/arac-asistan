@@ -21,6 +21,7 @@ directions_car
 download_for_offline
 edit
 error
+expand_more
 fullscreen
 fullscreen_exit
 graphic_eq

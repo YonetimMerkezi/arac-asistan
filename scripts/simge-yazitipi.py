@@ -13,7 +13,8 @@ from fontTools.varLib import instancer
 
 root = pathlib.Path(__file__).resolve().parent.parent
 icons = (root / "www/src/ui/icons.js").read_text(encoding="utf8").split("const ICON_MAP")[1].split("};")[0]
-names = sorted(set(re.findall(r":\s*'([a-z0-9_]+)'", icons)))
+css = "".join(p.read_text(encoding="utf8") for p in (root / "www/src/ui/styles").glob("*.css"))
+names = sorted(set(re.findall(r":\s*'([a-z0-9_]+)'", icons)) | set(re.findall(r"content:\s*['\"]([a-z0-9_]+)['\"]", css)))
 
 font = TTFont(sys.argv[1])
 cmap = font.getBestCmap()

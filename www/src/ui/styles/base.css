@@ -532,3 +532,23 @@
 }
 .sda-conn-chip__btn[hidden] { display: none; }
 .sda-conn-chip > span:nth-child(2) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 4px; }
+
+/* --- Vites önerisi: Panel'deki vites kartı yanıp söner --- */
+.sda-gear-up { --gear: #22c55e; }
+.sda-gear-down { --gear: #ff8a3d; }
+.sda-card:is(.sda-gear-up, .sda-gear-down) { animation: sda-gear-blink 0.7s steps(1) infinite; }
+.sda-card:is(.sda-gear-up, .sda-gear-down)::after {
+  content: attr(data-gear-advice);
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 4px 10px;
+  border-radius: 10px;
+  background: var(--gear);
+  color: #14171c;
+  font: 900 1.35rem/1 var(--sda-font-display);
+}
+@keyframes sda-gear-blink {
+  0% { box-shadow: inset 0 0 0 5px var(--gear); }
+  50% { box-shadow: none; }
+}
