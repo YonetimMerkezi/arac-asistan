@@ -289,18 +289,29 @@ function renderBrandFilterTabs(filterEl, prices, onChange) {
   });
 }
 
+/** Bölgedeki markaların ortanca fiyatı (yoksa null). */
+function medianPrice(prices, field) {
+  const values = (prices ?? []).map((p) => p[field]).filter((v) => Number.isFinite(v) && v > 0).sort((a, b) => a - b);
+  return values.length ? values[Math.floor(values.length / 2)] : null;
+}
+
 /**
  * Bir istasyonun GÖSTERİLECEK fiyatları: kullanıcının elle girdiği fiyat varsa o, yoksa markanın liste fiyatı.
- * @returns {{benzin: number|null, motorin: number|null, lpg: number|null, manual: boolean, tarih: string|null, dagitici: string|null, hasAny: boolean}}
+ * Markası bilinmiyorsa ilçedeki markaların ortanca fiyatı verilir ve `approx` ile işaretlenir (ekranda "≈"); LPG
+ * her istasyonda satılmadığından tahmin edilmez.
+ * @returns {{approx: boolean, benzin: number|null, motorin: number|null, lpg: number|null, manual: boolean, tarih: string|null, dagitici: string|null, hasAny: boolean}}
  */
 export function effectiveStationPrice(poi, brand, prices) {
-  const price = matchStationByName(prices, brand ?? resolveStationBrand(poi, prices));
+  const known = brand || resolveStationBrand(poi, prices);
+  const price = known ? matchStationByName(prices, known) : null;
   const listLpg = price ? resolveLpgPrice(price.dagitici, price.lpg, prices).price : null;
   const manual = getStationPrice(poi);
   const num = (v) => (Number.isFinite(Number(v)) && v !== null ? Number(v) : null);
+  const approx = !manual && !known;
   const eff = {
-    benzin: manual?.benzin ?? num(price?.benzin),
-    motorin: manual?.motorin ?? num(price?.motorin),
+    approx,
+    benzin: manual?.benzin ?? num(price?.benzin) ?? (approx ? medianPrice(prices, 'benzin') : null),
+    motorin: manual?.motorin ?? num(price?.motorin) ?? (approx ? medianPrice(prices, 'motorin') : null),
     lpg: manual?.lpg ?? num(listLpg),
     manual: Boolean(manual),
     tarih: manual ? null : (price?.tarih ?? null),
@@ -330,7 +341,7 @@ function renderMarkersAndList({ map, filtered, prices, listEl, statusEl, locatio
     const eff = effectiveStationPrice(poi, brand, prices);
     const fmt = (v) => (Number.isFinite(Number(v)) ? Number(v).toFixed(2).replace('.', ',') : '–');
     const priceTag = eff.benzin || eff.lpg
-      ? `<div style="position:absolute;left:50%;top:-32px;transform:translateX(-50%);padding:2px 6px;border-radius:8px;background:#FFD54A;color:#1c1500;font:900 11px/1.15 system-ui,sans-serif;border:1.5px solid ${eff.manual ? '#16a34a' : '#1c1500'};white-space:nowrap;text-align:center">${eff.manual ? '✎ ' : ''}${eff.benzin ? fmt(eff.benzin) : '–'}${eff.lpg ? `<span style="display:block;font-size:10px">LPG ${fmt(eff.lpg)}</span>` : ''}</div>`
+      ? `<div style="position:absolute;left:50%;top:-32px;transform:translateX(-50%);padding:2px 6px;border-radius:8px;background:#FFD54A;color:#1c1500;font:900 11px/1.15 system-ui,sans-serif;border:1.5px solid ${eff.manual ? '#16a34a' : '#1c1500'};white-space:nowrap;text-align:center">${eff.manual ? '✎ ' : eff.approx ? '≈' : ''}${eff.benzin ? fmt(eff.benzin) : '–'}${eff.lpg ? `<span style="display:block;font-size:10px">LPG ${fmt(eff.lpg)}</span>` : ''}</div>`
       : '';
     const marker = L.marker([poi.lat, poi.lon], {
       icon: L.divIcon({ className: 'sda-brand-marker', html: `<div style="position:relative;width:30px;height:30px">${priceTag}${brandMarkerMarkup(brand)}</div>`, iconSize: [30, 30], iconAnchor: [15, 30] }),
@@ -347,7 +358,7 @@ function renderMarkersAndList({ map, filtered, prices, listEl, statusEl, locatio
         const brand = resolveStationBrand(poi, prices);
         const eff = effectiveStationPrice(poi, brand, prices);
         const priceLine = eff.hasAny
-          ? `${eff.manual ? '✎ ' : ''}Benzin ${eff.benzin ?? '-'} ₺ · Motorin ${eff.motorin ?? '-'} ₺${eff.lpg ? ` · LPG ${eff.lpg} ₺` : ''}`
+          ? `${eff.manual ? '✎ ' : eff.approx ? 'Yaklaşık · ' : ''}Benzin ${eff.benzin ?? '-'} ₺ · Motorin ${eff.motorin ?? '-'} ₺${eff.lpg ? ` · LPG ${eff.lpg} ₺` : ''}`
           : 'Fiyat bilgisi yok';
         return `
           <button type="button" data-fuel-row="${index}" class="sda-card" style="display:flex; align-items:center; gap:10px; width:100%; text-align:left; margin-bottom:6px; border:none;">
@@ -485,7 +496,7 @@ export function openStationModal({ poi, prices, location, onSaved }) {
       const brandNow = body.querySelector('[data-brand-select]')?.value || currentBrand;
       const eff = effectiveStationPrice(poi, brandNow, currentPrices);
       const sum = body.querySelector('[data-price-summary]');
-      if (sum) sum.textContent = eff.hasAny ? `${eff.manual ? '✎ Elle girildi · ' : 'Liste fiyatı · '}Benzin ${fmtP(eff.benzin)} · Motorin ${fmtP(eff.motorin)} · LPG ${fmtP(eff.lpg)}` : 'Bu istasyon için fiyat yok; ✎ ile kendin girebilirsin.';
+      if (sum) sum.textContent = eff.hasAny ? `${eff.manual ? '✎ Elle girildi · ' : eff.approx ? 'Marka bilinmiyor, ilçe ortalaması · ' : 'Liste fiyatı · '}Benzin ${fmtP(eff.benzin)} · Motorin ${fmtP(eff.motorin)} · LPG ${fmtP(eff.lpg)}` : 'Bu istasyon için fiyat yok; ✎ ile kendin girebilirsin.';
       const setVal = (sel, v) => { const i = body.querySelector(sel); if (i) i.value = v === null ? '' : String(v).replace('.', ','); };
       setVal('[data-price-benzin]', eff.benzin); setVal('[data-price-motorin]', eff.motorin); setVal('[data-price-lpg]', eff.lpg);
     };

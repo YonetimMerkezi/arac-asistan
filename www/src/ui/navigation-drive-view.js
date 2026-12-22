@@ -828,8 +828,10 @@ function setFollow(value) {
 
 async function onMapClick(event) {
   if (!S.pendingFavorite) {
-    // Sürüşte boş yere dokunmak yalnızca benzinlikler açıkken iş görür: eksik istasyon eklenir.
-    if (S.navActive) { if (S.fuelOn) showAddStation(event.lngLat.lat, event.lngLat.lng); return; }
+    // Araç giderken harita parmağın altında kayar ve dokunuş işaretçiyi kaçırabilir: yakındaki istasyon esas alınır.
+    const station = S.fuelOn ? stationNearTap(event.point) : null;
+    if (station) { openStationCard(station); return; }
+    if (S.navActive) { if (S.fuelOn) offerAddStation(event.lngLat.lat, event.lngLat.lng); return; }
     // Bir etikete (mekân adı) dokunulduysa onun adı ve konumu alınır
     let hit = null;
     try {
@@ -909,7 +911,7 @@ function renderFuelMarkers() {
     // DİKKAT: kök öğeye position verilmez; MapLibre işaretçiyi position:absolute + transform ile coğrafi konuma sabitler.
     node.style.cssText = 'width:30px;height:38px;cursor:pointer';
     const label = price?.benzin || lpg
-      ? `<div class="ndv-fuel-price"${eff.manual ? ' style="border-color:#16a34a"' : ''}>${eff.manual ? '✎ ' : ''}${price?.benzin ? fmtPrice(price.benzin) : '–'}${lpg ? `<span>LPG ${fmtPrice(lpg)}</span>` : ''}</div>` : '';
+      ? `<div class="ndv-fuel-price"${eff.manual ? ' style="border-color:#16a34a"' : ''}>${eff.manual ? '✎ ' : eff.approx ? '≈' : ''}${price?.benzin ? fmtPrice(price.benzin) : '–'}${lpg ? `<span>LPG ${fmtPrice(lpg)}</span>` : ''}</div>` : '';
     node.innerHTML = `${label}<div style="position:absolute;left:0;top:0">${brandMarkerMarkup(brand)}</div>`;
     node.onclick = (e) => { e.stopPropagation(); S.markerTapAt = Date.now(); showFuelCard(st, price, brand); };
     S.fuelMarkers.push(new maplibregl.Marker({ element: node, anchor: 'bottom' }).setLngLat([st.lon, st.lat]).addTo(S.map));
@@ -970,6 +972,20 @@ function showBrandPicker(title, current, onPick) {
   };
 }
 
+/** Sürüşte boş yere dokunulunca küçük bir soru; marka listesi ancak istenirse açılır. */
+function offerAddStation(lat, lon) {
+  const card = el('ndv-pin-card');
+  if (!card) return;
+  const seq = (S.pinSeq = (S.pinSeq || 0) + 1);
+  card.innerHTML = '<div class="ndv-pin-row"><button class="go" data-add="1" type="button">⛽ Buraya istasyon ekle</button><button class="x" data-close="1" type="button" aria-label="Kapat">×</button></div>';
+  show('ndv-pin-card', 'flex');
+  card.onclick = (e) => {
+    if (e.target?.dataset?.add) showAddStation(lat, lon);
+    else if (e.target?.dataset?.close) closePin();
+  };
+  setTimeout(() => { if (seq === S.pinSeq && card.querySelector('[data-add]')) closePin(); }, 6000);
+}
+
 /** Haritada olmayan istasyonu dokunulan noktaya ekler. */
 function showAddStation(lat, lon) {
   showBrandPicker('Buraya istasyon ekle: markası?', null, async (brand) => {
@@ -1007,13 +1023,30 @@ function fuelContext() {
 /** Haritadaki yerel benzinlik simgesine dokunuldu: en yakın istasyonu bulup fiyat/ayrıntı kartını açar. */
 async function openFuelAt(lat, lon, name) {
   if (!fuelContext().stations.length) { banner('Benzinlik verisi yükleniyor…', 0); await loadFuelData(); hideBanner(); }
-  const { stations, prices } = fuelContext();
+  const { stations } = fuelContext();
   let best = null;
   let bestD = 90;
   stations.forEach((st) => { const d = haversineM(lat, lon, st.lat, st.lon); if (d < bestD) { bestD = d; best = st; } });
   if (!best) { void dropPin(lat, lon, name || 'Benzinlik'); return; }
-  const brand = resolveStationBrand(best, prices);
-  showFuelCard(best, brand ? matchStationByName(prices, brand) : null, brand);
+  openStationCard(best);
+}
+
+function openStationCard(st) {
+  const { prices } = fuelContext();
+  const brand = resolveStationBrand(st, prices);
+  showFuelCard(st, brand ? matchStationByName(prices, brand) : null, brand);
+}
+
+/** Dokunulan noktaya ekranda en yakın istasyon işaretçisi (iğnenin gövdesine göre, 52 piksel içinde). */
+function stationNearTap(point) {
+  let best = null;
+  let bestD = 52;
+  for (const st of currentStations()) {
+    const p = S.map.project([st.lon, st.lat]);
+    const d = Math.hypot(p.x - point.x, p.y - 19 - point.y);
+    if (d < bestD) { bestD = d; best = st; }
+  }
+  return best;
 }
 
 function showFuelCard(st, price, resolvedBrand = '') {
@@ -1024,8 +1057,8 @@ function showFuelCard(st, price, resolvedBrand = '') {
   const eff = effectiveStationPrice(st, brand || null, (getFuelStationCache().prices?.length ? getFuelStationCache().prices : S.fuelData?.prices) ?? []);
   const row = (label, v) => `<div style="flex:1;text-align:center;background:#1b212c;border-radius:9px;padding:6px 2px"><small>${label}</small><div style="font-size:15px;font-weight:900">${fmtPrice(v)}</div></div>`;
   card.innerHTML = `<b style="font-size:14px">${escapeHtml(name)}</b><small>${escapeHtml([brand, st.distanceKm != null ? formatKm(st.distanceKm) : ''].filter(Boolean).join(' · '))}</small>
-    ${eff.hasAny ? `<div class="ndv-pin-row">${row('Benzin', eff.benzin)}${row('Motorin', eff.motorin)}${row('LPG', eff.lpg)}</div><small>${eff.manual ? '✎ Elle girdiğin fiyat.' : `Fiyat, markanın il/ilçe liste fiyatıdır${eff.tarih ? ` · ${escapeHtml(eff.tarih)}` : ''}; istasyonda küçük fark olabilir. Yanlışsa ✎ ile düzelt.`}</small>` : '<small>Bu istasyon için fiyat bulunamadı. ✎ ile kendin girebilirsin.</small>'}
-    <div class="ndv-pin-row"><button class="go" data-pin="route" type="button">Rota</button><button data-pin="stop" type="button">＋ Durak</button><button data-pin="detail" type="button">✎ Fiyat / Detay</button><button data-pin="fav" type="button">★ Favori</button><button data-pin="brand" type="button">⛽ Marka yanlış</button><button data-pin="gone" type="button">🗑 İstasyon yok</button><button class="x" data-pin="close" type="button" aria-label="Kapat">×</button></div>`;
+    ${eff.hasAny ? `<div class="ndv-pin-row">${row('Benzin', eff.benzin)}${row('Motorin', eff.motorin)}${row('LPG', eff.lpg)}</div><small>${eff.manual ? '✎ Elle girdiğin fiyat.' : eff.approx ? 'Markası bilinmiyor: ilçedeki ortalama fiyat. "⛽ Marka seç" ile markasını seçersen kendi fiyatı görünür.' : `Fiyat, markanın il/ilçe liste fiyatıdır${eff.tarih ? ` · ${escapeHtml(eff.tarih)}` : ''}; istasyonda küçük fark olabilir. Yanlışsa ✎ ile düzelt.`}</small>` : '<small>Bu istasyon için fiyat bulunamadı. ✎ ile kendin girebilirsin.</small>'}
+    <div class="ndv-pin-row"><button class="go" data-pin="route" type="button">Rota</button><button data-pin="stop" type="button">＋ Durak</button><button data-pin="detail" type="button">✎ Fiyat / Detay</button><button data-pin="fav" type="button">★ Favori</button><button data-pin="brand" type="button">${brand ? '⛽ Marka yanlış' : '⛽ Marka seç'}</button><button data-pin="gone" type="button">🗑 İstasyon yok</button><button class="x" data-pin="close" type="button" aria-label="Kapat">×</button></div>`;
   show('ndv-pin-card', 'flex');
   card.onclick = async (e) => {
     const action = e.target?.dataset?.pin;

@@ -203,6 +203,14 @@ function mayBeSameStation(a, b, km) {
   return km < 0.08 && na.length > 2 && nb.length > 2 && (na.includes(nb) || nb.includes(na));
 }
 
+const hasRealName = (p) => Boolean(p.name) && p.name !== defaultNameFor('fuel');
+
+/** İki kaydı tek istasyonda toplar: adı/markası eksik olan, diğerinin adını alır (marka çoğu zaman yalnızca adda yazar). */
+function combineStations(a, b) {
+  const named = hasRealName(a) && (knownBrand(a) || !knownBrand(b)) ? a : hasRealName(b) ? b : a;
+  return { ...a, name: named.name, brand: a.brand ?? b.brand, refs: [...new Set([...a.refs, ...b.refs])] };
+}
+
 /**
  * Akaryakıt kaynaklarını birleştirir. Yolun iki yanındaki istasyonlar 60 m'den yakın olabildiğinden sabit mesafeyle
  * tekilleştirme YAPILMAZ: aynı kaynağın verdiği iki farklı kayıt iki ayrı istasyondur; kaynaklar arasında ise
@@ -216,16 +224,15 @@ export function mergeFuelSources(groups) {
     const own = [];
     for (const p of group) {
       const refs = stationRefs(p);
-      const twin = own.find((m) => {
+      const at = own.findIndex((m) => {
         if (refs.some((r) => m.refs.includes(r))) return true;
         // Aynı istasyon kaynağa hem nokta hem alan olarak işlenmiş olabilir.
         const ba = knownBrand(m);
         const bb = knownBrand(p);
         return !(ba && bb && ba !== bb) && haversineDistanceKm(m.lat, m.lon, p.lat, p.lon) < 0.015;
       });
-      if (!twin) { own.push({ ...p, refs: [...refs] }); continue; }
-      twin.refs = [...new Set([...twin.refs, ...refs])];
-      twin.brand ??= p.brand;
+      if (at === -1) own.push({ ...p, refs: [...refs] });
+      else own[at] = combineStations(own[at], { ...p, refs });
     }
     const pairs = [];
     result.forEach((a, i) => own.forEach((b, j) => {
@@ -239,7 +246,7 @@ export function mergeFuelSources(groups) {
       if (usedA.has(i) || usedB.has(j)) continue;
       usedA.add(i);
       usedB.add(j);
-      result[i] = { ...result[i], brand: result[i].brand ?? own[j].brand, refs: [...result[i].refs, ...own[j].refs] };
+      result[i] = combineStations(result[i], own[j]);
     }
     result = [...result, ...own.filter((_, j) => !usedB.has(j))];
   }
