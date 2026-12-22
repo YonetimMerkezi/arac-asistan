@@ -26,7 +26,6 @@ import { initTripRecorder } from '../trip/trip-recorder.js';
 import { initTripView } from '../ui/trip-view.js';
 import { initGpsTracker } from './gps-tracker.js';
 import { initSpeedCameraService } from '../maps/speed-camera-service.js';
-import { initSpeedWarning } from '../maps/speed-warning.js';
 import { initFavoritesStore } from '../maps/favorites-store.js';
 import { initAverageSpeedCorridor } from '../maps/average-speed-corridor.js';
 import { initNavigationView } from '../ui/navigation-view.js';
@@ -123,7 +122,6 @@ async function bootstrap() {
     }
 
     initSpeedCameraService();
-    initSpeedWarning();
     await initAverageSpeedCorridor();
     // Bakım hatırlatması da bir sesli karşılamadır: ECU doğrulanınca okunur (bkz. completeVerifiedConnection).
     void initBackgroundService();

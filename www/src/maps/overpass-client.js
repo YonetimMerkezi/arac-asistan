@@ -218,7 +218,12 @@ function mergeElements(...groups) {
   return [...map.values()];
 }
 
-export async function runOverpassQuery(query) {
+/**
+ * @param {string} query
+ * @param {{strict?: boolean}} [options] - strict: hiçbir sunucu tam yanıt vermezse boş liste yerine HATA verilir
+ *   (sonucu saklayan çağıranlar "veri yok" ile "alınamadı"yı ayırabilsin).
+ */
+export async function runOverpassQuery(query, { strict = false } = {}) {
   for (const endpoint of OVERPASS_ENDPOINTS) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -234,6 +239,11 @@ export async function runOverpassQuery(query) {
         continue;
       }
       const data = await response.json();
+      // Overpass zaman aşımında HTTP 200 ile yarım/boş liste döner; hatayı yalnızca "remark" alanında bildirir.
+      if (strict && /error/i.test(data.remark ?? '')) {
+        logWarn('overpass-client', `${endpoint} yarım yanıt: ${data.remark}`);
+        continue;
+      }
       return data.elements ?? [];
     } catch (error) {
       logWarn('overpass-client', `${endpoint} sorgusu başarısız`, error);
@@ -242,6 +252,7 @@ export async function runOverpassQuery(query) {
     }
   }
   logWarn('overpass-client', 'Tüm Overpass aynaları başarısız oldu');
+  if (strict) throw new Error('Overpass sunucularından yanıt alınamadı');
   return [];
 }
 

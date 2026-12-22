@@ -31,7 +31,8 @@ import { resolveStationBrand, openStationModal, effectiveStationPrice } from './
 import { brandMarkerMarkup } from './components/brand-badge.js';
 import { getDrivingRoute } from '../maps/route-service.js';
 import { onPosition, getLastPosition, getStoredPosition } from '../core/gps-tracker.js';
-import { preloadLimitsAround, findLimitAt, signsAlongRoute, defaultLimitForRoadClass } from '../maps/speed-limit-service.js';
+import { preloadLimitsAround, findLimitAt, routeLimitAt, signsAlongRoute, defaultLimitForRoadClass } from '../maps/speed-limit-service.js';
+import { updateSpeedWarning, OVER_TOLERANCE_KMH } from '../maps/speed-warning.js';
 import { getCachedCameras, onCamerasUpdate } from '../maps/speed-camera-service.js';
 import { getLivePidValue, onLiveDataChange } from '../core/vehicle-live-data-store.js';
 import { estimateLitersPerHour, estimateLitersPer100Km } from '../fuel/instant-consumption.js';
@@ -83,6 +84,8 @@ const REROUTE_COOLDOWN_MS = 3000;
 const SNAP_METERS = 30;
 const ARRIVAL_METERS = 30;
 const SIGN_AHEAD_POINTS = 260;
+/** Limit bulunamazsa son bilinen limit ekranda en çok bu kadar (ms) kalır. */
+const LIMIT_HOLD_MS = 5000;
 
 /* ------------------------------------------------------------------ durum */
 
@@ -137,7 +140,6 @@ const S = {
   limit: null,
   limitAt: 0,
   lastLimitCheck: 0,
-  overAt: 0,
   signMarkers: new Map(),
   signAt: 0,
   cameraMarkers: [],
@@ -401,6 +403,13 @@ function injectCss() {
 #ndv-root:not(.ndv-fullscreen) .ndv-stat{padding:5px 2px}
 #ndv-root:not(.ndv-fullscreen) #ndv-set-favorites{display:none}
 #ndv-root:not(.ndv-fullscreen) #ndv-search-box,.ndv-btn{height:38px}
+/* Rota hazırken: Başlat hemen aramanın altında; o an gerekmeyen kutular (hız/limit zaten haritada) yer kaplamaz. */
+#ndv-root:not(.ndv-fullscreen)>#ndv-search-row{order:-3}
+#ndv-root:not(.ndv-fullscreen)>#ndv-suggestions{order:-2}
+#ndv-root:not(.ndv-fullscreen)>#ndv-action-row{order:-1;flex-wrap:wrap}
+#ndv-root:not(.ndv-fullscreen) #ndv-start-btn{flex:1 0 100%}
+#ndv-root:not(.ndv-fullscreen) :is(#ndv-google-btn,#ndv-cancel-btn){flex:1 1 auto;padding:9px 8px}
+#ndv-root.ndv-route-ready:not(.ndv-fullscreen) :is(#ndv-stats,#ndv-shortcuts,#ndv-fav-row){display:none!important}
 #ndv-turn-card{top:78px}
 }
 /* Yatay sürüş: dönüş kartı küçük, yarı saydam ve hız rozetlerinin YANINDA; harita görünür kalır. */
@@ -1115,19 +1124,21 @@ function updateLimit(pos) {
   void preloadLimitsAround(pos.latitude, pos.longitude, S.headingKnown ? S.heading : null).then(() => {
     if (S.lastPos) drawSigns();
   });
-  // Rota TomTom'dan geldiyse her yol parçasının resmi limiti hazırdır: önce o kullanılır.
-  const rl = S.navActive && S.snap && S.snap.dist <= 60 ? S.route?.limits?.find((l) => S.snap.index >= l.from && S.snap.index <= l.to) : null;
-  if (rl) { S.limit = { value: rl.kmh, estimated: false }; S.limitAt = now; renderLimit(pos); return; }
-  const found = findLimitAt(pos.latitude, pos.longitude, S.headingKnown ? S.heading : null);
-  if (found) {
-    S.limit = { value: found.limit, estimated: false };
+  const heading = S.headingKnown ? S.heading : null;
+  // Rota TomTom'dan geldiyse her yol parçasının resmi limiti hazırdır: önce o kullanılır. Rotadan sapılmışsa
+  // (yeni rota beklenirken) eski rotanın limiti geçersizdir, bulunulan yola bakılır.
+  const onRoute = S.navActive && S.snap && S.offHits === 0 && S.snap.dist <= 60;
+  const confirmed = (onRoute ? routeLimitAt(S.route?.limits, S.snap.index) : null) ?? findLimitAt(pos.latitude, pos.longitude, heading)?.limit ?? null;
+  const value = confirmed ?? estimateLimitFromTiles(pos);
+  if (value) {
+    S.limit = { value, estimated: confirmed === null };
     S.limitAt = now;
-  } else {
-    const guess = estimateLimitFromTiles(pos);
-    if (guess) { S.limit = { value: guess, estimated: true }; S.limitAt = now; }
-    else if (now - S.limitAt > 20000) S.limit = null;
+  } else if (now - S.limitAt > LIMIT_HOLD_MS) {
+    S.limit = null;
   }
   renderLimit(pos);
+  // Limit şu an bilinmiyorsa eski limitle sesli uyarı verilmez.
+  updateSpeedWarning({ limit: value || null, estimated: confirmed === null, speedKmh: pos.speedKmh || 0, repeat: S.voice });
 }
 
 function renderLimit(pos) {
@@ -1135,12 +1146,8 @@ function renderLimit(pos) {
   setText('ndv-limit-val', limit ? String(limit.value) : '--');
   setText('ndv-limit-est', limit?.estimated ? '≈' : '');
   setText('ndv-stat-limit', limit ? `${limit.estimated ? '≈' : ''}${limit.value}` : '--');
-  const over = limit && (pos.speedKmh || 0) > limit.value + 3;
+  const over = limit && (pos.speedKmh || 0) > limit.value + OVER_TOLERANCE_KMH;
   el('ndv-speed-card')?.classList.toggle('over', Boolean(over));
-  if (over && Date.now() - S.overAt > 25000) {
-    S.overAt = Date.now();
-    say(`Hız limitini aştınız. Limit ${limit.value}.`, { interrupt: false });
-  }
 }
 
 /* Rota üstündeki limit tabelaları */
@@ -1503,6 +1510,9 @@ async function routeTo(dest, { optimize = false } = {}) {
     renderAlternatives();
     show('ndv-summary', 'flex');
     show('ndv-action-row', 'flex');
+    el('ndv-input')?.blur(); // klavye kapanır, Başlat düğmesinin üstünü örtmez
+    const root = el('ndv-root');
+    if (root) { root.classList.add('ndv-route-ready'); root.scrollTop = 0; }
     msg(S.alts.length > 1 ? 'Rota hazır. Alternatiflerden birini seçebilir ya da başlatabilirsiniz.' : 'Rota hazır. Başlatmak için dokunun.');
 
     // Rotanın tamamı görünsün: paneller açılınca harita penceresi küçülür, bu yüzden boyut oturduktan sonra sığdırılır.
@@ -1705,6 +1715,7 @@ function cancelRoute() {
   updateRouteLine();
   show('ndv-summary', 'none');
   show('ndv-action-row', 'none');
+  el('ndv-root')?.classList.remove('ndv-route-ready');
   show('ndv-turn-card', 'none');
   setText('ndv-stat-dist', '--');
   setText('ndv-stat-eta', '--');
@@ -1740,15 +1751,13 @@ function exitFullscreen() {
 function onPositionUpdate(pos) {
   S.lastPos = pos;
   if (!S.map) { initMap(pos.latitude, pos.longitude); }
-  if (!S.map) return;
+  if (!S.map) { updateLimit(pos); return; }
 
   const speed = Math.round(pos.speedKmh || 0);
   setText('ndv-speed-val', String(speed));
   setText('ndv-stat-speed', String(speed));
   const srcEl = el('ndv-speed-src');
   if (srcEl) { srcEl.textContent = pos.speedSource === 'obd' ? 'OBD' : 'GPS'; srcEl.className = pos.speedSource === 'obd' ? '' : 'gps'; }
-
-  updateLimit(pos);
 
   if (S.navActive && S.coords.length) {
     updateProgress(pos);
@@ -1773,6 +1782,7 @@ function onPositionUpdate(pos) {
 
   updateHeading(pos);
   registerFix(pos);
+  updateLimit(pos); // rotadaki yer ve yön güncellendikten SONRA: limit her zaman şu anki yol parçasınındır
 }
 
 /* ------------------------------------------------------------------ arama ve kısayollar */

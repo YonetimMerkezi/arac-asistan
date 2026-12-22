@@ -1,71 +1,91 @@
 /**
  * speed-warning.js
  * ---------------------------------------------------------------------------
- * Hız sınırı karşılaştırması ve sesli uyarı.
+ * Hız sınırının SESLİ bildirimi (uygulamadaki tek yer).
  *
- * gps-tracker.js'ten gelen anlık hızı speed-limit-service.js'ten okunan
- * yol hız limitiyle karşılaştırır. İki farklı uyarı türü vardır:
- *  - Limit DEĞİŞTİĞİNDE bilgilendirme ("Hız sınırı 70 kilometre.")
- *  - Limit AŞILDIĞINDA uyarı ("Hız sınırını aştınız."), histerezisli
- *    (limitin biraz altına dönmeden tekrar seslendirilmez)
+ * Limiti kendisi aramaz: ekrandaki tabelada gösterilen limit neyse (bkz.
+ * navigation-drive-view.js, updateLimit) sesli uyarı da onu kullanır. Eskiden
+ * burada ayrı bir arama yapılıyordu; yön bilgisi olmadığından yan yolun limiti
+ * okunabiliyor, indirme gecikince de geride kalmış konumların limiti söyleniyordu.
+ *
+ *  - Limit DEĞİŞİNCE bilgi verir ("Hız sınırı saatte 70 kilometre.")
+ *  - Limit AŞILINCA uyarır; aşım sürerse aralıklarla yineler.
  * ---------------------------------------------------------------------------
  */
 
-import { onPosition } from '../core/gps-tracker.js';
-import { getSpeedLimitNear } from './speed-limit-service.js';
 import { speak } from '../voice/tts.js';
-import { logInfo } from '../core/logger.js';
 
-/** @type {number} Aşım uyarısından sonra, limitin bu kadar (km/h) altına dönülünce alarmın sıfırlanması. */
+/** @type {number} GPS dalgalanması payı: hız limitin bu kadar (km/h) üstüne çıkınca aşım sayılır. */
+export const OVER_TOLERANCE_KMH = 3;
+
+/** @type {number} Aşım uyarısından sonra, limitin bu kadar (km/h) altına dönülünce uyarının sıfırlanması. */
 const VIOLATION_RESET_MARGIN_KMH = 5;
+
+/** @type {number} Yeni limit bu süre (ms) değişmeden kalınca geçerli sayılır (kavşakta yan yolun anlık limiti okunmasın). */
+const SETTLE_MS = 1500;
+
+/** @type {number} Limit değişince sürücüye yavaşlaması için tanınan süre (ms). */
+const SLOWDOWN_GRACE_MS = 6000;
+
+/** @type {number} Aşım sürerken uyarının yinelenme aralığı (ms). */
+const REPEAT_MS = 25000;
+
+/** @type {number} Farklı bir tahmini limit bu süre (ms) geçerli kaldıysa, eski limite dönüş yeniden duyurulur. */
+const ESTIMATE_FORGET_MS = 10000;
+
+/** @type {{limit: number|null, since: number}} En son bildirilen limit ve ne zamandır değişmediği. */
+let candidate = { limit: null, since: 0 };
+
+/** @type {number|null} Geçerli (oturmuş) limit. */
+let settledLimit = null;
 
 /** @type {number|null} */
 let lastAnnouncedLimit = null;
 
-/** @type {boolean} Şu an "hız aşıldı" alarmında mıyız (tekrar tekrar seslendirmemek için). */
+/** @type {boolean} Bu limit için aşım uyarısı verildi mi. */
 let violationActive = false;
 
-/** @type {(() => void)|null} */
-let unsubscribe = null;
+/** @type {number} */
+let lastWarnedAt = 0;
+
+/** @type {number} */
+let graceUntil = 0;
+
+/** Seslendirme metni. "Limit 30." yazılırsa ses motoru "otuzuncu" diye sıra sayısı okur; birimle birlikte söylenir. */
+export const spokenLimit = (limit) => `saatte ${limit} kilometre`;
 
 /**
- * Hız uyarı izleyicisini başlatır.
+ * Her konumda, ekranda geçerli olan limitle çağrılır.
+ * @param {{limit: number|null, estimated?: boolean, speedKmh: number, repeat?: boolean}} state
+ *   limit: şu an DOĞRULANMIŞ limit (bilinmiyorsa null: hiçbir uyarı verilmez); repeat: aşım sürerken yinelensin mi.
  */
-export function initSpeedWarning() {
-  if (unsubscribe) return;
-  unsubscribe = onPosition(handlePosition);
-  logInfo('speed-warning', 'Hız sınırı uyarı izleyicisi başlatıldı');
-}
+export function updateSpeedWarning({ limit, estimated = false, speedKmh, repeat = true }) {
+  const now = Date.now();
+  if (limit !== candidate.limit) candidate = { limit, since: now };
+  if (limit === null || now - candidate.since < SETTLE_MS) return;
 
-/**
- * İzleyiciyi durdurur (bellek sızıntısı önleme).
- */
-export function disposeSpeedWarning() {
-  unsubscribe?.();
-  unsubscribe = null;
-  lastAnnouncedLimit = null;
-  violationActive = false;
-}
-
-/**
- * @param {import('../core/gps-tracker.js').LivePosition} position
- */
-async function handlePosition(position) {
-  const limit = await getSpeedLimitNear(position.latitude, position.longitude);
-  if (limit === null) return;
-
-  if (limit !== lastAnnouncedLimit) {
-    lastAnnouncedLimit = limit;
+  if (limit !== settledLimit) {
+    settledLimit = limit;
     violationActive = false; // yeni yol kesimi, aşım durumu sıfırlanır
-    void speak(`Hız sınırı ${limit} kilometre.`);
+    graceUntil = now + SLOWDOWN_GRACE_MS;
   }
 
-  const isViolating = position.speedKmh > limit;
+  if (limit !== lastAnnouncedLimit) {
+    if (!estimated) {
+      lastAnnouncedLimit = limit;
+      void speak(`Hız sınırı ${spokenLimit(limit)}.`);
+    } else if (now - candidate.since > ESTIMATE_FORGET_MS) {
+      lastAnnouncedLimit = null;
+    }
+  }
 
-  if (isViolating && !violationActive) {
+  if (speedKmh > limit + OVER_TOLERANCE_KMH) {
+    if (now < graceUntil) return;
+    if (violationActive && !(repeat && now - lastWarnedAt > REPEAT_MS)) return;
     violationActive = true;
-    void speak('Hız sınırını aştınız.');
-  } else if (!isViolating && violationActive && position.speedKmh <= limit - VIOLATION_RESET_MARGIN_KMH) {
+    lastWarnedAt = now;
+    void speak(`Hız sınırını aştınız. Sınır ${spokenLimit(limit)}.`);
+  } else if (violationActive && speedKmh <= limit - VIOLATION_RESET_MARGIN_KMH) {
     violationActive = false;
   }
 }

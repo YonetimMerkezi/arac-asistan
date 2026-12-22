@@ -88,7 +88,7 @@ function handlePosition(position) {
 
       if (distanceToEntry <= TRIGGER_RADIUS_METERS) {
         activeEntries.set(corridor.id, Date.now());
-        void speak(`${corridor.name} ortalama hız koridoruna girdiniz. Sınır ${corridor.limit_kmh} kilometre.`);
+        void speak(`${corridor.name} ortalama hız koridoruna girdiniz. Hız sınırı saatte ${corridor.limit_kmh} kilometre.`);
       }
     } else {
       const distanceToExit = haversineDistanceKm(

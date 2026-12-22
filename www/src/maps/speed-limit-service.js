@@ -156,7 +156,7 @@ function loadCell(lat, lon) {
 
   const task = (async () => {
     try {
-      const elements = await runOverpassQuery(query);
+      const elements = await runOverpassQuery(query, { strict: true }); // alınamayan hücre "limit yok" diye saklanmaz, yeniden denenir
       /** @type {LimitWay[]} */
       const ways = [];
       for (const el of elements ?? []) {
@@ -241,7 +241,7 @@ export function findLimitAt(lat, lon, headingDeg = null) {
       let score = info.dist;
       if (headingDeg !== null && headingDeg !== undefined) {
         const diff = angleDiff(info.bearing, headingDeg);
-        const aligned = Math.min(diff, 180 - diff); // çift yönlü yol: ters yön de uyumlu
+        const aligned = way.oneway ? diff : Math.min(diff, 180 - diff); // çift yönlü yolda ters yön de uyumlu; tek yönlüde karşı şerit sayılmaz
         if (aligned > 60) continue;
         score += aligned * 0.3;
       }
@@ -249,6 +249,17 @@ export function findLimitAt(lat, lon, headingDeg = null) {
     }
   }
   return best ? { limit: best.limit, name: best.name } : null;
+}
+
+/**
+ * Rota servisinin verdiği limit bölümlerinden, rotanın `index` numaralı parçası (index -> index+1) için geçerli olanı.
+ * Bölümün `to` noktası bir sonraki bölümün başlangıcıdır: o noktadan çıkan parça YENİ limite aittir.
+ * @param {{from: number, to: number, kmh: number}[]|undefined} limits
+ * @param {number} index
+ * @returns {number|null}
+ */
+export function routeLimitAt(limits, index) {
+  return limits?.find((l) => index >= l.from && index < l.to)?.kmh ?? null;
 }
 
 /**
