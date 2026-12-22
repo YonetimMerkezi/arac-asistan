@@ -155,17 +155,18 @@ export function disposeVoiceCommands() {
 /**
  * Tek bir tanınmış cümleyi işler: eşleşen ilk kurala göre yanıt üretip seslendirir.
  * @param {string} rawTranscript
+ * @param {boolean} asked - Mikrofon düğmesiyle söylendi: uyandırma kelimesi aranmaz.
  */
-function handleTranscript(rawTranscript) {
+function handleTranscript(rawTranscript, asked) {
   const normalized = rawTranscript.toLocaleLowerCase('tr-TR').trim();
 
   // Uyandırma kelimesi YOKSA tamamen sessiz kalınır - sürücüler arası
   // sıradan sohbetin her cümlesi işlenmesin diye (bkz. WAKE_WORD notu).
-  if (!normalized.includes(WAKE_WORD)) return;
+  if (!asked && !normalized.includes(WAKE_WORD)) return;
 
   const rule = COMMAND_RULES.find((r) => r.test(normalized));
   if (!rule) {
-    logInfo('voice-commands', `Uyandırma kelimesi duyuldu ama komut eşleşmedi: "${normalized}"`);
+    logInfo('voice-commands', `Komut eşleşmedi: "${normalized}"`);
     void speak(NOT_UNDERSTOOD_RESPONSE);
     return;
   }

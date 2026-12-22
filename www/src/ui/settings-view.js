@@ -26,6 +26,7 @@ import { bindBackgroundServiceToggle, bindKeepAwakeToggle, bindOwnerNameInput, b
 import { bindBackupPanel } from './settings-backup-panel.js';
 import { updatePanelMarkup, bindUpdatePanel } from './settings-update-panel.js';
 import { gearPanelMarkup, bindGearPanel } from './settings-gear-panel.js';
+import { isContinuousListening, setContinuousListening } from '../voice/stt.js';
 import { beepPanelMarkup, bindBeepPanel } from './settings-beep-panel.js';
 import { mountGpsDetailCard } from './components/gps-detail-card.js';
 import { bindGreetingPanel } from './settings-greeting-panel.js';
@@ -162,6 +163,7 @@ function render(container) {
 
     ${sectionMarkup('set-voice', 'Sesli Asistan', 'sound', groupMarkup(`
       ${rowMarkup({ title: 'Sesli asistan', desc: 'Uyarılar ve yönlendirmeler sesli okunur', isSwitch: true, control: switchMarkup('data-sound-toggle') })}
+      ${rowMarkup({ title: 'Sürekli dinle', desc: 'Kapalıyken komut için mikrofon düğmesine dokunun. Açıkken araca bağlıyken "asistan" diye başlayan sözler dinlenir; Android her birkaç saniyede bir dinleme sesi çalar', isSwitch: true, control: switchMarkup('data-continuous-toggle') })}
       ${rowMarkup({
         title: 'İsminiz', stack: true,
         desc: 'Karşılamada ve komutlarda bu isimle hitap edilir',
@@ -251,6 +253,12 @@ function render(container) {
   mountGpsDetailCard(container.querySelector('[data-gps-detail]'));
   bindGearPanel(container);
   bindBeepPanel(container);
+  const listenToggle = container.querySelector('[data-continuous-toggle]');
+  setSwitch(listenToggle, isContinuousListening());
+  listenToggle.addEventListener('click', () => {
+    void setContinuousListening(!isContinuousListening());
+    setSwitch(listenToggle, isContinuousListening());
+  });
   bindCorridorForm(container);
   void renderCorridorList(container);
   bindSwitchRows(container);

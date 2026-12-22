@@ -550,3 +550,10 @@
   0% { box-shadow: inset 0 0 0 5px var(--gear); }
   50% { box-shadow: none; }
 }
+
+/* Mikrofon düğmesi: dokununca bir komut dinlenir. */
+.sda-mic { display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--sda-text-muted); }
+.sda-topbar .sda-mic { margin: -4px 12px -4px auto; }
+.sda-mic[aria-pressed='true'], #ndv-map-wrap .sda-mic[aria-pressed='true'] { background: var(--sda-accent); color: #14110a; }
+.sda-dash-row .sda-mic { display: none; }
+@media (orientation: landscape) { .sda-dash-row .sda-mic { display: grid; margin-left: auto; } }

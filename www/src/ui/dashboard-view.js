@@ -23,6 +23,7 @@ import '../ui/components/gauge.js';
 import { mountClockWeatherCard, unmountClockWeatherCard, refreshWeatherNow } from './components/clock-weather-card.js';
 import { registerRefreshHandler } from '../core/refresh-registry.js';
 import { renderEditModePanel } from './dashboard-edit-panel.js';
+import { micButtonMarkup } from './voice-button.js';
 import { iconMarkup } from './icons.js';
 import { queryPid, queryPidPair } from '../obd/elm327.js';
 import { readLitersPerHour, estimateLitersPer100Km, canEstimateFuel } from '../fuel/instant-consumption.js';
@@ -237,6 +238,7 @@ function render() {
         <span data-conn-text>Araç bağlı değil</span>
         <button type="button" data-conn-action class="sda-conn-chip__btn">Bağlan</button>
       </div>
+      ${micButtonMarkup()}
       <button type="button" data-toggle-edit class="sda-btn sda-btn--ghost">
         ${editMode ? iconMarkup('done', { size: 18 }) + '<span>Bitti</span>' : iconMarkup('edit', { size: 18 }) + '<span>Düzenle</span>'}
       </button>

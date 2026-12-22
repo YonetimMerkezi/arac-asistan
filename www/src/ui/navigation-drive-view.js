@@ -17,6 +17,7 @@
  */
 
 import maplibregl from 'maplibre-gl';
+import { micButtonMarkup } from './voice-button.js';
 import { holdScreenAwake } from '../core/keep-awake.js';
 import { searchAddress } from '../maps/forward-geocode.js';
 import { Browser } from '@capacitor/browser';
@@ -265,6 +266,7 @@ function ensureLayout() {
       <button id="ndv-add-station-btn" type="button" aria-label="İstasyon ekle" aria-pressed="false" style="display:none">＋</button>
       <button id="ndv-sat-btn" type="button" aria-label="Uydu görünümü">🛰</button>
       <button id="ndv-voice-btn" type="button" aria-label="Sesli yönlendirme">🔊</button>
+      ${micButtonMarkup('ndv-mic')}
       <button id="ndv-expand-btn" type="button" aria-label="Haritayı tam ekran yap">⛶</button>
       <button id="ndv-offline-btn" type="button" aria-label="Bu bölgeyi internetsiz kullanım için indir">⬇</button>
       <button id="ndv-fullscreen-exit" type="button" aria-label="Tam ekrandan çık">×</button>
@@ -334,6 +336,9 @@ function injectCss() {
 #ndv-camera-badge{display:none;position:absolute;right:10px;bottom:120px;z-index:10;background:#dc2626e8;color:#fff;padding:7px 11px;border-radius:10px;font-size:12px;font-weight:800}
 #ndv-follow-btn,#ndv-voice-btn,#ndv-sat-btn,#ndv-fuel-btn,#ndv-traffic-btn,#ndv-base-btn{position:absolute;right:10px;z-index:15;width:46px;height:46px;border:0;border-radius:50%;background:#0e1118eb;color:#fff;font-size:21px}
 #ndv-follow-btn{bottom:10px}
+#ndv-root .ndv-mic{position:absolute;right:64px;bottom:10px;z-index:15;width:46px;height:46px;background:#0e1118eb;color:#fff}
+#ndv-root:not(.ndv-fullscreen) .ndv-mic{right:100px;bottom:8px;width:40px;height:40px}
+#ndv-mini .ndv-mic{display:none}
 #ndv-follow-btn.active{outline:3px solid #22c55e}
 #ndv-voice-btn{bottom:64px;font-size:18px}
 #ndv-sat-btn{bottom:118px;font-size:18px}

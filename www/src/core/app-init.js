@@ -21,7 +21,8 @@ import { readGreetingValues, speakConnectionGreeting } from '../voice/greeting.j
 import { speak } from '../voice/tts.js';
 import { initVoiceAlerts } from '../voice/voice-alerts.js';
 import { initVoiceCommands } from '../voice/voice-commands.js';
-import { startListeningMode, stopListeningMode } from '../voice/stt.js';
+import { initStt, startListeningMode, stopListeningMode } from '../voice/stt.js';
+import { initVoiceButtons } from '../ui/voice-button.js';
 import { initDatabase } from '../data/database.js';
 import { initTripRecorder } from '../trip/trip-recorder.js';
 import { initTripView } from '../ui/trip-view.js';
@@ -100,6 +101,7 @@ async function bootstrap() {
     mountNavIcons();
     await step('birimler', initUnitsStore);
     await step('ses', initTts);
+    await step('sesli komut', async () => { await initStt(); initVoiceCommands(); initVoiceButtons(); });
     await step('panel düzeni', initDashboardConfigStore);
     await step('bip', initBeeper);
     await step('motor hacmi', initEngineSize);
@@ -150,6 +152,7 @@ async function bootstrap() {
         if (getEcuStatus().status !== 'idle') setEcuStatus('idle');
         if (isVehicleConnectionVerified) {
           isVehicleConnectionVerified = false;
+          stopListeningMode();
           session.lastVerifiedAt = Date.now();
           clearTimeout(disconnectAnnounceTimer);
           disconnectAnnounceTimer = setTimeout(() => {
@@ -266,8 +269,7 @@ function completeVerifiedConnection(deviceAddress) {
   session.lastVerifiedAt = Date.now();
   setEcuStatus('connected');
   initVoiceAlerts();
-  initVoiceCommands();
-  void startListeningMode();
+  startListeningMode();
 }
 
 /**

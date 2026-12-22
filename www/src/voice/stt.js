@@ -3,17 +3,17 @@
  * ---------------------------------------------------------------------------
  * Sesli komut tanıma (Speech-to-Text) sarmalayıcısı.
  *
- * @capacitor-community/speech-recognition, her `start()` çağrısında TEK bir
- * cümle dinler ve sonucu döndürür. Sürüş sırasında elleri kullanmadan komut
- * verebilmek için bu modül, "dinleme modu" açıkken her sonuçtan sonra
- * otomatik olarak yeniden başlatan bir döngü kurar.
+ * İki kullanım:
+ *  - Mikrofon düğmesi (varsayılan): dokununca bir cümle dinlenir, uyandırma kelimesi gerekmez.
+ *  - Sürekli dinleme (Ayarlar, varsayılan kapalı): araca bağlıyken cümle cümle yeniden dinler.
  *
- * NOT: Sürekli dinleme pil tüketimini artırır. Faz 9'da ayarlar ekranından
- * kapatılabilir olacak (bkz. setMuted benzeri bir toggle, tts.js'teki gibi).
+ * Android tanıma motoru HER dinleme başında ve sonunda kendi uyarı sesini çalar; bu ses uygulamadan kapatılamaz.
+ * Sürekli dinleme bu yüzden birkaç saniyede bir bildirim sesi demektir ve kendiliğinden açılmaz.
  * ---------------------------------------------------------------------------
  */
 
 import { SpeechRecognition } from '@capacitor-community/speech-recognition';
+import { Preferences } from '@capacitor/preferences';
 import { logError, logInfo, logWarn } from '../core/logger.js';
 
 /** @type {string} Tanıma dili. */
@@ -22,7 +22,21 @@ const LANGUAGE = 'tr-TR';
 /** @type {number} Bir sonuç alındıktan sonra yeniden dinlemeye başlamadan önceki bekleme (ms). */
 const RESTART_DELAY_MS = 400;
 
-/** @type {Set<(transcript: string) => void>} */
+const CONTINUOUS_KEY = 'sda_continuous_listening';
+/** Motor hiç yanıt vermezse mikrofon bu süre sonunda bırakılır (ms). */
+const MAX_LISTEN_MS = 20000;
+
+/** @type {boolean} Kullanıcı tercihi: araca bağlıyken sürekli dinle. */
+let continuous = false;
+/** @type {boolean} Araç oturumu sürüyor mu. */
+let sessionActive = false;
+/** @type {boolean} Mikrofon düğmesine basıldı, cümle bekleniyor. */
+let asked = false;
+
+/** @type {Set<(asked: boolean) => void>} */
+const listeningListeners = new Set();
+
+/** @type {Set<(transcript: string, asked: boolean) => void>} */
 const transcriptListeners = new Set();
 
 /** @type {boolean} Kullanıcının "dinleme modu"nu açık tutup tutmadığı. */
@@ -71,38 +85,68 @@ export async function ensureSpeechRecognitionReady() {
   }
 }
 
-/**
- * Sürekli dinleme modunu başlatır. Her cümle tanındığında dinleyicilere
- * iletilir ve otomatik olarak bir sonraki cümle için yeniden dinlenir.
- * @returns {Promise<void>}
- */
-export async function startListeningMode() {
-  if (listeningModeActive) return;
-
-  const ready = await ensureSpeechRecognitionReady();
-  if (!ready) return;
-
-  listeningModeActive = true;
-  logInfo('stt', 'Sürekli dinleme modu başlatıldı');
-  listenOnce();
+export async function initStt() {
+  try {
+    continuous = (await Preferences.get({ key: CONTINUOUS_KEY })).value === 'true';
+  } catch (error) {
+    logWarn('stt', 'Sürekli dinleme tercihi okunamadı', error);
+  }
 }
 
-/**
- * Sürekli dinleme modunu durdurur.
- */
+export const isContinuousListening = () => continuous;
+
+/** @param {boolean} enabled */
+export async function setContinuousListening(enabled) {
+  continuous = enabled;
+  if (enabled) { if (sessionActive) void startLoop(); } else stopLoop();
+  await Preferences.set({ key: CONTINUOUS_KEY, value: String(enabled) });
+}
+
+/** Araç doğrulanınca çağrılır; sürekli dinleme yalnızca tercih açıksa başlar. */
+export function startListeningMode() {
+  sessionActive = true;
+  if (continuous) void startLoop();
+}
+
+/** Araç bağlantısı bitince çağrılır. */
 export function stopListeningMode() {
-  listeningModeActive = false;
-  SpeechRecognition.stop().catch(() => {
-    /* Zaten durmuşsa hata yok sayılır. */
-  });
-  logInfo('stt', 'Sürekli dinleme modu durduruldu');
+  sessionActive = false;
+  stopLoop();
 }
 
-/**
- * @returns {boolean} Dinleme modunun şu anki durumu.
- */
-export function isListeningModeActive() {
-  return listeningModeActive;
+async function startLoop() {
+  if (listeningModeActive || !await ensureSpeechRecognitionReady()) return;
+  if (!continuous || !sessionActive || listeningModeActive) return;
+  listeningModeActive = true;
+  logInfo('stt', 'Sürekli dinleme başlatıldı');
+  void listenOnce();
+}
+
+function stopLoop() {
+  if (!listeningModeActive) return;
+  listeningModeActive = false;
+  if (!asked) stopRecognizer();
+  logInfo('stt', 'Sürekli dinleme durduruldu');
+}
+
+const stopRecognizer = () => SpeechRecognition.stop().catch(() => { /* zaten durmuş */ });
+
+function setAsked(value) {
+  asked = value;
+  listeningListeners.forEach((listener) => listener(value));
+}
+
+/** @param {(asked: boolean) => void} callback - Mikrofon düğmesiyle dinleme başlayınca/bitince. */
+export function onListeningChange(callback) {
+  listeningListeners.add(callback);
+}
+
+/** Mikrofon düğmesi: bir cümle dinler. Dinlerken yeniden basılırsa vazgeçilir. */
+export async function askOnce() {
+  if (asked) { setAsked(false); if (recognitionInFlight) stopRecognizer(); return; }
+  setAsked(true);
+  if (!await ensureSpeechRecognitionReady()) { setAsked(false); return; }
+  void listenOnce(); // uygulama o an konuşuyorsa susunca başlar (resumeListeningAfterSpeech)
 }
 
 /**
@@ -113,9 +157,7 @@ export function isListeningModeActive() {
 export function pauseListeningForSpeech() {
   pausedForSpeech = true;
   if (recognitionInFlight) {
-    SpeechRecognition.stop().catch(() => {
-      /* Zaten durmuşsa hata yok sayılır. */
-    });
+    stopRecognizer();
   }
 }
 
@@ -125,14 +167,14 @@ export function pauseListeningForSpeech() {
  */
 export function resumeListeningAfterSpeech() {
   pausedForSpeech = false;
-  if (listeningModeActive && !recognitionInFlight) {
+  if ((listeningModeActive || asked) && !recognitionInFlight) {
     setTimeout(listenOnce, RESTART_DELAY_MS);
   }
 }
 
 /**
  * Tanınan cümlelere abone olur.
- * @param {(transcript: string) => void} callback
+ * @param {(transcript: string, asked: boolean) => void} callback - asked: mikrofon düğmesiyle söylendi
  * @returns {() => void}
  */
 export function onTranscript(callback) {
@@ -145,23 +187,26 @@ export function onTranscript(callback) {
  * dinleme modu hâlâ açıksa döngüyü tekrarlar.
  */
 async function listenOnce() {
-  if (!listeningModeActive || recognitionInFlight || pausedForSpeech) return;
+  if ((!listeningModeActive && !asked) || recognitionInFlight || pausedForSpeech) return;
 
   recognitionInFlight = true;
+  let timer = null;
   try {
-    const result = await SpeechRecognition.start({
+    const result = await Promise.race([SpeechRecognition.start({
       language: LANGUAGE,
       maxResults: 1,
       partialResults: false,
       popup: false,
-    });
+    }), new Promise((_, reject) => { timer = setTimeout(() => { stopRecognizer(); reject(new Error('Yanıt yok')); }, MAX_LISTEN_MS); })]);
 
     const transcript = result?.matches?.[0];
+    const wasAsked = asked;
+    if (asked && (transcript || !pausedForSpeech)) setAsked(false);
     if (transcript) {
       logInfo('stt', `Tanındı: "${transcript}"`);
       for (const listener of transcriptListeners) {
         try {
-          listener(transcript);
+          listener(transcript, wasAsked);
         } catch (error) {
           logError('stt', 'Transkript dinleyicisi hata fırlattı', error);
         }
@@ -171,7 +216,9 @@ async function listenOnce() {
     // Zaman aşımı / sessizlik gibi durumlar normaldir, sürekli hata basmaz.
     logWarn('stt', 'Bu turda tanıma alınamadı', error);
   } finally {
+    clearTimeout(timer);
     recognitionInFlight = false;
+    if (asked && !pausedForSpeech) setAsked(false);
     if (listeningModeActive && !pausedForSpeech) {
       setTimeout(listenOnce, RESTART_DELAY_MS);
     }
