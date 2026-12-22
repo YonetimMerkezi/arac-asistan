@@ -57,7 +57,7 @@ export const WIDGET_REGISTRY = [
   { pid: '08', label: 'Kısa Dönem Yakıt Ayarı (Bank 2)', unit: '%', min: -100, max: 100, defaultColorHue: 291 },
   { pid: '09', label: 'Uzun Dönem Yakıt Ayarı (Bank 2)', unit: '%', min: -100, max: 100, defaultColorHue: 291 },
   { pid: '0E', label: 'Avans Zamanlaması', unit: '°', min: -64, max: 64, defaultColorHue: 48 },
-  { pid: 'CALC_L100', label: 'Anlık Tüketim', unit: 'L/100km', min: 0, max: 30, defaultColorHue: 142, requiresPids: ['10', '0D'] },
+  { pid: 'CALC_L100', label: 'Anlık Tüketim', unit: 'L/100km', min: 0, max: 30, defaultColorHue: 142, requiresPids: ['0D'] },
 
   // DÜZENLEME (2026-07-30): "Tüm Sensörler" ekranında (Arıza Merkezi) görünen
   // ama Panel'e EKLENEMEYEN PID'ler vardı - kullanıcı "bunlardan panele

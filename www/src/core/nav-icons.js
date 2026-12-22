@@ -17,8 +17,7 @@ import { iconMarkup } from '../ui/icons.js';
 const NAV_ICON_BY_TARGET = {
   dashboard: 'panel',
   trip: 'trip',
-  navigation: 'map',
-  'navigation-drive': 'navigation',
+  'navigation-drive': 'map',
   fuel: 'fuel',
   diagnostics: 'diagnostics',
   ai: 'analytics',

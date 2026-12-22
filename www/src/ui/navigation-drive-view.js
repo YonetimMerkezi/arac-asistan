@@ -32,13 +32,17 @@ import { resolveStationBrand, openStationModal, effectiveStationPrice, stationBr
 import { brandMarkerMarkup, brandBadgeMarkup } from './components/brand-badge.js';
 import { getDrivingRoute } from '../maps/route-service.js';
 import { loadRouteTraffic, sliceRoute, TRAFFIC_COLORS } from '../maps/route-traffic.js';
-import { onPosition, getLastPosition, getStoredPosition } from '../core/gps-tracker.js';
+import { getVehicleMarkerShape, onVehicleMarkerShapeChange } from '../core/vehicle-marker-preference.js';
+import { setNavFullscreen, onNavFullscreenChange } from '../core/nav-fullscreen-state.js';
+import { OFFLINE_PROTOCOL, loadOfflineTile } from '../maps/osm-tiles.js';
+import { openOfflineRegionPanel } from './offline-region-panel.js';
+import { onPosition, getLastPosition, getStoredPosition, ensureGpsTracking } from '../core/gps-tracker.js';
 import { preloadLimitsAround, findLimitAt, routeLimitAt, limitsAlongRoute, defaultLimitForRoadClass } from '../maps/speed-limit-service.js';
 import { updateSpeedWarning, OVER_TOLERANCE_KMH } from '../maps/speed-warning.js';
 import { getCachedCameras, onCamerasUpdate } from '../maps/speed-camera-service.js';
 import { onGearChange, isGearFeatureOn } from '../core/gear-advisor.js';
 import { getLivePidValue, onLiveDataChange } from '../core/vehicle-live-data-store.js';
-import { estimateLitersPerHour, estimateLitersPer100Km } from '../fuel/instant-consumption.js';
+import { getLatestLitersPerHour, estimateLitersPer100Km } from '../fuel/instant-consumption.js';
 import { onViewChange, getActiveView, navigateTo } from '../core/view-router.js';
 import { initNavigationPip, setNavigationActive, setNavigationText } from '../core/navigation-pip.js';
 import { openGoogleMapsNavigation } from '../core/app-launcher.js';
@@ -72,7 +76,7 @@ function styleForBase(base) {
 }
 const RASTER_STYLE = {
   version: 8,
-  sources: { osm: { type: 'raster', tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 19, attribution: '© OpenStreetMap' } },
+  sources: { osm: { type: 'raster', tiles: [`${OFFLINE_PROTOCOL}://{z}/{x}/{y}`], tileSize: 256, maxzoom: 19, attribution: '© OpenStreetMap' } },
   layers: [{ id: 'osm', type: 'raster', source: 'osm' }],
 };
 /** TomTom vektör stili açılamazsa önce TomTom karo haritası denenir (güncel yollar korunur), o da olmazsa OSM. */
@@ -261,6 +265,8 @@ function ensureLayout() {
       <button id="ndv-add-station-btn" type="button" aria-label="İstasyon ekle" aria-pressed="false" style="display:none">＋</button>
       <button id="ndv-sat-btn" type="button" aria-label="Uydu görünümü">🛰</button>
       <button id="ndv-voice-btn" type="button" aria-label="Sesli yönlendirme">🔊</button>
+      <button id="ndv-expand-btn" type="button" aria-label="Haritayı tam ekran yap">⛶</button>
+      <button id="ndv-offline-btn" type="button" aria-label="Bu bölgeyi internetsiz kullanım için indir">⬇</button>
       <button id="ndv-fullscreen-exit" type="button" aria-label="Tam ekrandan çık">×</button>
       <div id="ndv-faster"><div id="ndv-faster-text"></div><button id="ndv-faster-yes" type="button">Geç</button><button id="ndv-faster-no" type="button" aria-label="Kapat">×</button></div>
       <div id="ndv-turn-card"><div id="ndv-lanes"></div><div id="ndv-turn-arrow">↑</div><div class="ndv-turn-text"><strong id="ndv-turn-distance">--</strong><span id="ndv-turn-instruction">Navigasyon hazır</span><small id="ndv-turn-road"></small></div></div>
@@ -334,6 +340,10 @@ function injectCss() {
 #ndv-fuel-btn{bottom:172px;font-size:18px}
 #ndv-traffic-btn{bottom:226px;font-size:18px}
 #ndv-base-btn{bottom:280px;font-size:18px}
+#ndv-root:not(.ndv-fullscreen) :is(#ndv-expand-btn,#ndv-offline-btn){position:absolute;bottom:146px;z-index:15;width:40px;height:40px;padding:0;border:0;border-radius:50%;background:#0e1118eb;color:#fff;font-size:18px}
+#ndv-root:not(.ndv-fullscreen) #ndv-expand-btn{right:8px}
+#ndv-root:not(.ndv-fullscreen) #ndv-offline-btn{right:54px}
+#ndv-root.ndv-fullscreen :is(#ndv-expand-btn,#ndv-offline-btn),#ndv-mini :is(#ndv-expand-btn,#ndv-offline-btn){display:none}
 #ndv-base-btn.active{outline:3px solid #FFD54A}
 #ndv-root:not(.ndv-fullscreen) :is(#ndv-follow-btn,#ndv-voice-btn,#ndv-sat-btn,#ndv-fuel-btn,#ndv-traffic-btn,#ndv-base-btn){width:40px;height:40px;font-size:16px}
 #ndv-root:not(.ndv-fullscreen) #ndv-follow-btn{bottom:8px;right:8px}
@@ -500,10 +510,20 @@ function injectCss() {
 
 /* ------------------------------------------------------------------ harita */
 
+/** Ayarlar'daki "araç işaretçisi" seçimine göre çizim (ok, araba, nokta). */
+const CAR_SHAPES = {
+  arrow: '<path d="M22 4 L36 38 L22 31 L8 38 Z" fill="#ff7a1a" stroke="#fff" stroke-width="2.5" stroke-linejoin="round"/>',
+  car: '<rect x="13" y="6" width="18" height="33" rx="7" fill="#ff7a1a" stroke="#fff" stroke-width="2.5"/><path d="M16 17 Q22 13 28 17 L27 22 H17 Z M17 32 H27 L28 35 Q22 37 16 35 Z" fill="#1b2028"/>',
+  dot: '<circle cx="22" cy="22" r="9" fill="#ff7a1a" stroke="#fff" stroke-width="3"/>',
+};
+function drawCar(wrap = S.carEl) {
+  if (wrap) wrap.innerHTML = `<svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="20" fill="rgba(35,136,255,.22)"/>${CAR_SHAPES[getVehicleMarkerShape()]}</svg>`;
+}
+
 function carElement() {
   const wrap = document.createElement('div');
   wrap.className = 'ndv-car';
-  wrap.innerHTML = '<svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="20" fill="rgba(35,136,255,.22)"/><path d="M22 4 L36 38 L22 31 L8 38 Z" fill="#ff7a1a" stroke="#fff" stroke-width="2.5" stroke-linejoin="round"/></svg>';
+  drawCar(wrap);
   return wrap;
 }
 
@@ -673,12 +693,15 @@ function initMap(lat, lon) {
   const wanted = getPreferredMapBase();
   let style = styleForBase(wanted);
   S.baseMap = wanted;
+  // İnternet yokken indirilmiş bölgeler beklemeden gösterilir.
+  if (!navigator.onLine) { style = RASTER_STYLE; S.baseMap = 'osm'; S.styleFailedOver = true; }
   if (!style) {
     // Google oturumu cihazda yok: harita bekletilmeden yedek kaynakla açılır, oturum gelince Google'a geçilir.
     S.baseMap = nextMapBase('google');
     style = styleForBase(S.baseMap);
     void ensureGoogleTileSession().then((session) => { if (session && getPreferredMapBase() === 'google' && S.baseMap !== 'google') setBaseMap('google'); });
   }
+  maplibregl.addProtocol(OFFLINE_PROTOCOL, loadOfflineTile);
   S.map = new maplibregl.Map({
     container,
     style,
@@ -880,7 +903,7 @@ function clearFuelMarkers() {
   S.fuelMarkers = [];
 }
 
-/** İstasyon verisi: önce Yakıt önbelleği; boşsa Harita sekmesindeki gibi canlı arama (25 km) + il/ilçe fiyatları. */
+/** İstasyon verisi: önce Yakıt önbelleği; boşsa canlı arama (25 km) + il/ilçe fiyatları. */
 async function loadFuelData() {
   const cache = getFuelStationCache();
   if ((cache.stations ?? []).length) { S.fuelData = { stations: cache.stations, prices: cache.prices ?? [], location: cache.location ?? null }; return; }
@@ -1881,6 +1904,7 @@ async function reroute() {
 
 function startNavigation() {
   if (!S.dest || !S.coords.length) return;
+  setNavFullscreen(false);
   S.navActive = true;
   void setNavigationActive(true);
   S.progress = 0;
@@ -2035,6 +2059,7 @@ function placeNavigation() {
 /* ------------------------------------------------------------------ konum akışı */
 
 function onPositionUpdate(pos) {
+  if (S.waitingFix) { S.waitingFix = false; msg(''); }
   S.lastPos = pos;
   if (!S.map) { initMap(pos.latitude, pos.longitude); }
   if (!S.map) { updateLimit(pos); return; }
@@ -2160,13 +2185,22 @@ function showIdleSuggestions() {
   renderSuggestions([...favs, ...recents], { chips: true, heading: favs.length ? 'Favoriler ve son gidilenler' : recents.length ? 'Son gidilenler' : '' });
 }
 
+/** Benzinlik satırı: marka ve fiyatlar (Harita sekmesindeki listenin yerine). */
+function fuelSubtitle(station) {
+  const { prices } = getFuelStationCache();
+  const brand = resolveStationBrand(station, prices ?? []);
+  const eff = effectiveStationPrice(station, brand, prices ?? []);
+  const parts = [['Benzin', eff.benzin], ['Motorin', eff.motorin], ['LPG', eff.lpg]].filter(([, v]) => v).map(([n, v]) => `${n} ${fmtPrice(v)}`);
+  return [brand && brand !== station.name ? brand : '', parts.length ? `${eff.approx ? '≈ ' : ''}${parts.join(' · ')} ₺` : ''].filter(Boolean).join(' · ');
+}
+
 async function searchCategory(category) {
   const pos = S.lastPos || getLastPosition();
   if (!pos) { msg('Konum alınamadı; yakındaki yerler için konumun gerekiyor.'); return; }
   renderSuggestions([], { chips: true, heading: 'Yakındakiler aranıyor…' });
   try {
     const found = await findNearbyPlaces(category, pos.latitude, pos.longitude, 8000);
-    const items = found.slice(0, 8).map((p) => ({ title: p.name, subtitle: p.brand && p.brand !== p.name ? p.brand : '', lat: p.lat, lon: p.lon, distanceKm: p.distanceKm, source: p.source }));
+    const items = found.slice(0, 8).map((p) => ({ title: p.name, subtitle: category === 'fuel' ? fuelSubtitle(p) : p.brand && p.brand !== p.name ? p.brand : '', lat: p.lat, lon: p.lon, distanceKm: p.distanceKm, source: p.source }));
     renderSuggestions(items, { chips: true, heading: items.length ? 'Yakındakiler (en yakın önce)' : 'Yakında sonuç bulunamadı' });
   } catch (error) {
     logWarn('navigation', 'Kategori araması başarısız', error);
@@ -2349,7 +2383,12 @@ function bindEvents() {
   el('ndv-faster-yes')?.addEventListener('click', acceptFaster);
   el('ndv-faster-no')?.addEventListener('click', () => hideFaster(true));
   el('ndv-cancel-btn')?.addEventListener('click', cancelRoute);
-  el('ndv-fullscreen-exit')?.addEventListener('click', () => finishNavigation(false));
+  el('ndv-fullscreen-exit')?.addEventListener('click', () => { if (S.navActive) finishNavigation(false); else setNavFullscreen(false); });
+  el('ndv-expand-btn')?.addEventListener('click', () => setNavFullscreen(true));
+  el('ndv-offline-btn')?.addEventListener('click', () => { if (S.map) openOfflineRegionPanel(S.map); });
+  // Gezinirken tam ekran; navigasyon kendi tam ekranını yönetir.
+  onNavFullscreenChange((on) => { if (S.navActive) return; if (on) enterFullscreen(); else exitFullscreen(); });
+  onVehicleMarkerShapeChange(() => drawCar());
   el('ndv-google-btn')?.addEventListener('click', async () => {
     if (!S.dest) return;
     const ok = await openGoogleMapsNavigation(S.dest.lat, S.dest.lon);
@@ -2380,17 +2419,13 @@ export async function initNavigationDriveView() {
 
   S.posOff?.();
   S.posOff = onPosition(onPositionUpdate);
+  void ensureGpsTracking();
 
   S.liveOff?.();
   S.liveOff = onLiveDataChange(() => {
-    const maf = getLivePidValue('10');
-    const spd = getLivePidValue('0D');
-    if (maf) {
-      const lph = estimateLitersPerHour(maf.value);
-      const v = spd?.value ?? S.lastPos?.speedKmh ?? 0;
-      const per100 = estimateLitersPer100Km(lph, v);
-      setText('ndv-stat-cons', per100 == null ? '--' : per100.toFixed(1)); // dururken L/100 tanımsız
-    }
+    const lph = getLatestLitersPerHour();
+    const per100 = lph === null ? null : estimateLitersPer100Km(lph, getLivePidValue('0D')?.value ?? S.lastPos?.speedKmh ?? 0);
+    setText('ndv-stat-cons', per100 === null ? '--' : per100.toFixed(1)); // dururken L/100 tanımsız
   });
 
   S.gearOff?.();
@@ -2406,6 +2441,7 @@ export async function initNavigationDriveView() {
   S.viewOff?.();
   S.viewOff = onViewChange((v) => {
     S.miniClosed = false;
+    if (v !== 'navigation-drive') setNavFullscreen(false);
     placeNavigation();
     if (v === 'navigation-drive') requestAnimationFrame(() => S.map?.resize());
   });
@@ -2418,7 +2454,8 @@ export async function initNavigationDriveView() {
   if (last) { initMap(last.latitude, last.longitude); onPositionUpdate(last); }
   else {
     setTimeout(() => {
-      if (!S.map) { initMap(39, 35); msg('GPS konumu bekleniyor…'); }
+      if (!getLastPosition()) { S.waitingFix = true; msg('GPS konumu bekleniyor…'); }
+      if (!S.map) initMap(39, 35);
     }, 2000);
   }
   logInfo('navigation', 'Navigasyon (MapLibre) başlatıldı');

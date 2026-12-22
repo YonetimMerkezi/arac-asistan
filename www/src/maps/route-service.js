@@ -99,29 +99,6 @@ export function getRouteServiceEndpoint() {
  */
 
 /**
- * Birden fazla nokta (ör. haritaya dokunularak eklenen duraklar) üzerinden
- * SIRAYLA geçen tek bir rota getirir. Alternatifler istenmez (OSRM, 2'den
- * fazla nokta olunca alternatifleri güvenilir desteklemiyor).
- * @param {{lat: number, lon: number}[]} waypoints - En az 2 nokta gerekir.
- * @returns {Promise<RouteResult|null>}
- */
-export async function getMultiPointRoute(waypoints) {
-  if (waypoints.length < 2) return null;
-
-  const coords = waypoints.map((w) => `${w.lon},${w.lat}`).join(';');
-  try {
-    const data = await fetchRouteJson(`${coords}?overview=full&geometries=geojson&steps=true`);
-    const route = data?.routes?.[0];
-    if (!route) return null;
-
-    return parseRoute(route);
-  } catch (error) {
-    logWarn('route-service', 'Çok noktalı rota alınamadı (muhtemelen internet yok)', error);
-    return null;
-  }
-}
-
-/**
  * İki nokta arasında sürüş rotası (ve varsa alternatifleri) getirir.
  *
  * Kaynak sırası: Google Routes (Google anahtarı varsa: Google Haritalar'ın yol ağı, yeni yollar, canlı trafik)

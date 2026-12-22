@@ -12,17 +12,12 @@
 import { listTrips, getTripDetail, deleteTrip } from '../data/trip-repository.js';
 import { getActiveTripStats } from '../trip/trip-recorder.js';
 import { onPosition } from '../core/gps-tracker.js';
-import { renderTripSpeedChart, destroyTripChart } from '../charts/trip-chart.js';
-import { generateTripPdfReport } from '../trip/trip-report-pdf.js';
-import { generateTripExcelReport } from '../trip/trip-report-excel.js';
 import { saveAndShareReport } from '../trip/file-export.js';
 import { onStateChange as onBluetoothStateChange } from '../bluetooth/bluetooth-manager.js';
 import { getUnits } from '../core/units-store.js';
 import { formatDistanceOrSpeed } from '../core/unit-conversion.js';
 import { logError, logWarn } from '../core/logger.js';
 import { navigateTo, onViewChange } from '../core/view-router.js';
-import L from 'leaflet';
-import { offlineTileLayer } from '../maps/offline-tile-layer.js';
 
 /** @type {import('leaflet').Map|null} Rota haritasının Leaflet örneği - detay
  * ekranından çıkınca temizlenir (bellek sızıntısı önleme). */
@@ -203,6 +198,8 @@ async function renderDetail(tripId) {
       <div class="sda-card"><p class="sda-card__label">Süre</p><p class="sda-card__value">${formatDuration(trip.duration_s)}</p></div>
       <div class="sda-card"><p class="sda-card__label">Ort. Hız</p><p class="sda-card__value">${formatTripSpeed(trip.avg_speed_kmh)}</p></div>
       <div class="sda-card"><p class="sda-card__label">Yakıt</p><p class="sda-card__value">${trip.fuel_used_l > 0 ? `${trip.fuel_used_l.toFixed(2)} L` : '—'}</p></div>
+      <div class="sda-card"><p class="sda-card__label">Azami Hız</p><p class="sda-card__value">${formatTripSpeed(trip.max_speed_kmh)}</p></div>
+      <div class="sda-card"><p class="sda-card__label">Yakıt Maliyeti</p><p class="sda-card__value">${trip.fuel_cost ? `≈ ${trip.fuel_cost.toFixed(0)} ₺` : '—'}</p></div>
     </div>
     ${points.length > 1 ? '<div data-trip-map style="height:280px; border-radius:var(--sda-radius-2); overflow:hidden; margin-bottom:var(--sda-space-4);"></div>' : ''}
     <div style="position:relative; height:200px;"><canvas data-trip-chart></canvas></div>
@@ -213,19 +210,28 @@ async function renderDetail(tripId) {
   `;
 
   const canvas = container.querySelector('[data-trip-chart]');
-  if (canvas) renderTripSpeedChart(canvas, points);
+  // Harita, grafik ve rapor kitaplıkları açılışta değil, burada yüklenir.
+  let destroyChart = null;
+  if (canvas) {
+    void import('../charts/trip-chart.js').then((chart) => {
+      if (!canvas.isConnected) return;
+      chart.renderTripSpeedChart(canvas, points);
+      destroyChart = () => chart.destroyTripChart(canvas);
+    }).catch((error) => logError('trip-view', 'Hız grafiği çizilemedi', error));
+  }
 
   const mapEl = container.querySelector('[data-trip-map]');
-  if (mapEl && points.length > 1) renderTripRouteMap(mapEl, points);
+  if (mapEl && points.length > 1) void renderTripRouteMap(mapEl, points).catch((error) => logError('trip-view', 'Rota haritası çizilemedi', error));
 
   container.querySelector('[data-back]')?.addEventListener('click', () => {
-    if (canvas) destroyTripChart(canvas);
+    destroyChart?.();
     if (tripMap) { tripMap.remove(); tripMap = null; }
     renderList();
   });
 
   container.querySelector('[data-export="pdf"]')?.addEventListener('click', async () => {
     try {
+      const { generateTripPdfReport } = await import('../trip/trip-report-pdf.js');
       const blob = generateTripPdfReport(trip);
       if (!await saveAndShareReport(blob, `yolculuk-${trip.id}.pdf`)) alert('Rapor paylaşılamadı.');
     } catch (error) {
@@ -236,6 +242,7 @@ async function renderDetail(tripId) {
 
   container.querySelector('[data-export="excel"]')?.addEventListener('click', async () => {
     try {
+      const { generateTripExcelReport } = await import('../trip/trip-report-excel.js');
       const blob = generateTripExcelReport(trip, points);
       if (!await saveAndShareReport(blob, `yolculuk-${trip.id}.xlsx`)) alert('Rapor paylaşılamadı.');
     } catch (error) {
@@ -253,7 +260,9 @@ async function renderDetail(tripId) {
  * @param {HTMLElement} mapEl
  * @param {import('../data/trip-repository.js').TripPoint[]} points
  */
-function renderTripRouteMap(mapEl, points) {
+async function renderTripRouteMap(mapEl, points) {
+  const [{ default: L }, { offlineTileLayer }] = await Promise.all([import('leaflet'), import('../maps/offline-tile-layer.js')]);
+  if (!mapEl.isConnected) return; // bu arada listeye dönüldü
   if (tripMap) { tripMap.remove(); tripMap = null; }
 
   tripMap = L.map(mapEl, { zoomControl: true });

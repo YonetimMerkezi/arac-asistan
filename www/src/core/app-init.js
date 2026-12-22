@@ -29,22 +29,20 @@ import { initGpsTracker } from './gps-tracker.js';
 import { initSpeedCameraService } from '../maps/speed-camera-service.js';
 import { initFavoritesStore } from '../maps/favorites-store.js';
 import { initAverageSpeedCorridor } from '../maps/average-speed-corridor.js';
-import { initNavigationView } from '../ui/navigation-view.js';
-import { initNavigationDriveView } from '../ui/navigation-drive-view.js';
 import { initFuelView } from '../ui/fuel-view.js';
-import { checkMaintenanceDue } from '../maintenance/maintenance-reminder.js';
+import { checkMaintenanceDue, syncReminders } from '../maintenance/maintenance-reminder.js';
 import { initDiagnosticsView } from '../ui/diagnostics-view.js';
 import { initAiView } from '../ui/ai-view.js';
 import { initSettingsView } from '../ui/settings-view.js';
 import { startUpdateAutoCheck } from '../ui/settings-update-panel.js';
 import { initFavoriteBrandsStore } from './favorite-brands-store.js';
 import { initBeeper } from './beeper.js';
+import { initEngineSize } from '../fuel/instant-consumption.js';
+import { checkForNewDtcs } from '../diagnostics/dtc-watch.js';
 import { initGearAdvisor } from './gear-advisor.js';
 import { initStationBrandStore } from '../maps/station-brand-store.js';
 import { initFuelStationCache } from '../maps/fuel-station-cache.js';
 import { initBackgroundService, notifyVehicleConnected } from './background-service.js';
-import { initFirebaseService } from '../cloud/firebase-service.js';
-import { initFirebaseSettingsPanel } from '../ui/settings-firebase-panel.js';
 
 let elm327InitializedForThisConnection = false;
 let isVehicleConnectionVerified = false;
@@ -104,6 +102,7 @@ async function bootstrap() {
     await step('ses', initTts);
     await step('panel düzeni', initDashboardConfigStore);
     await step('bip', initBeeper);
+    await step('motor hacmi', initEngineSize);
     await step('vites', initGearAdvisor);
     await step('favori markalar', initFavoriteBrandsStore);
     await step('istasyon düzenlemeleri', initStationBrandStore);
@@ -116,9 +115,10 @@ async function bootstrap() {
     bindConnectionStatusToast();
     await step('panel', initDashboardView);
     await step('yolculuk kaydı', initTripRecorder);
+    void step('hatırlatmalar', syncReminders);
     await step('yolculuk ekranı', initTripView);
-    await step('harita', initNavigationView);
-    void step('navigasyon', initNavigationDriveView);
+    // Harita kitaplığı büyüktür: Panel'i bekletmeden arka planda yüklenir (hız sınırı uyarısı da oradan çalışır).
+    void step('harita', async () => (await import('../ui/navigation-drive-view.js')).initNavigationDriveView());
     await step('yakıt ve bakım', initFuelView);
     await step('arıza merkezi', initDiagnosticsView);
     await step('analiz', initAiView);
@@ -131,6 +131,9 @@ async function bootstrap() {
 
     // Bulut internet bekler: araca bağlanmayı geciktirmesin diye beklenmez.
     void step('bulut', async () => {
+      const [{ initFirebaseService }, { initFirebaseSettingsPanel }] = await Promise.all([
+        import('../cloud/firebase-service.js'), import('../ui/settings-firebase-panel.js'),
+      ]);
       const result = await initFirebaseService();
       initFirebaseSettingsPanel();
       logInfo('app-init', result.enabled ? 'Firebase anonim oturum hazır' : 'Firebase kullanılamıyor; yerel çalışma devam ediyor.');
@@ -242,13 +245,14 @@ async function finishVehicleSession({ generation, deviceAddress, deviceName, val
     const protocol = await readProtocolNumber();
     if (alive()) storeProtocol(deviceAddress, protocol);
     const known = getVehicleInfo();
-    if (resume && known.vin) return;
+    if (resume && known.fuelType) return;
     const vin = alive() ? await readVin() : null;
     const fuelType = alive() ? await readFuelType() : null;
     if (alive()) {
       setVehicleInfo({ vin, fuelType });
       logInfo('app-init', 'Araç bilgileri alındı', { vin, fuelType });
     }
+    if (!resume && alive()) await checkForNewDtcs();
   } catch (error) {
     logWarn('app-init', 'Araç bilgisi okunamadı (önemsiz)', error);
   }

@@ -15,6 +15,13 @@ const STORAGE_KEY = 'sda_vehicle_marker_shape';
 /** @type {MarkerShape} */
 let cachedShape = 'arrow';
 
+/** @type {Set<(shape: MarkerShape) => void>} */
+const listeners = new Set();
+export function onVehicleMarkerShapeChange(callback) {
+  listeners.add(callback);
+  return () => listeners.delete(callback);
+}
+
 /**
  * @returns {Promise<void>}
  */
@@ -42,5 +49,6 @@ export function getVehicleMarkerShape() {
  */
 export async function setVehicleMarkerShape(shape) {
   cachedShape = shape;
+  listeners.forEach((fn) => fn(shape));
   await Preferences.set({ key: STORAGE_KEY, value: shape });
 }

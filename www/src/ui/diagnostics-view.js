@@ -7,11 +7,10 @@
  * ---------------------------------------------------------------------------
  */
 
-import { readDtcCodes, clearDtcCodes } from '../obd/elm327.js';
+import { readDtcCodes, readPendingDtcCodes, clearDtcCodes } from '../obd/elm327.js';
 import { getState as getBluetoothState } from '../bluetooth/bluetooth-manager.js';
 import { recordDtcReading, listDtcHistory } from '../data/dtc-repository.js';
 import { getDtcDescription } from '../diagnostics/dtc-descriptions.js';
-import { generateDtcPdfReport } from '../diagnostics/dtc-report-pdf.js';
 import { openAllSensorsModal } from './components/all-sensors-modal.js';
 import { saveAndShareReport } from '../trip/file-export.js';
 import { Browser } from '@capacitor/browser';
@@ -19,6 +18,9 @@ import { logWarn } from '../core/logger.js';
 
 /** @type {string[]} Ekranda gösterilen en son okunan kodlar. */
 let currentCodes = [];
+
+/** @type {string[]} Bekleyen (lamba yakmamış) kodlardan kalıcı listede olmayanlar. */
+let pendingCodes = [];
 
 /** Bu oturumda en az bir başarılı okuma yapıldı mı. */
 let hasRead = false;
@@ -80,6 +82,7 @@ async function handleRead(container) {
     return;
   }
   currentCodes = codes;
+  pendingCodes = ((await readPendingDtcCodes()) ?? []).filter((c) => !codes.includes(c));
   hasRead = true;
   currentReadAt = Date.now();
 
@@ -112,6 +115,7 @@ async function handleClear(container) {
   }
   if (success) {
     currentCodes = [];
+    pendingCodes = [];
   }
 }
 
@@ -122,15 +126,17 @@ function renderCodesList(container) {
   const listEl = container.querySelector('[data-codes-list]');
   if (!listEl) return;
 
-  if (currentCodes.length === 0) {
+  if (currentCodes.length === 0 && pendingCodes.length === 0) {
     listEl.innerHTML = `<p class="sda-card__label">${hasRead ? 'Okundu: araçta kayıtlı arıza kodu yok.' : 'Henüz okuma yapılmadı.'}</p>`;
     return;
   }
 
-  listEl.innerHTML = currentCodes.map((code) => {
+  listEl.innerHTML = [...currentCodes, ...pendingCodes].map((code) => {
     const desc = getDtcDescription(code);
+    const pending = pendingCodes.includes(code);
     return `
-      <div class="sda-card sda-card--elevated" style="margin-bottom:8px; border-left: 3px solid var(--sda-danger);">
+      <div class="sda-card sda-card--elevated" style="margin-bottom:8px; border-left: 3px solid var(${pending ? '--sda-warning' : '--sda-danger'});">
+        ${pending ? '<p class="sda-card__label">Bekleyen: lamba yanmadı, henüz kesinleşmedi</p>' : ''}
         <p class="sda-card__value" style="font-family: var(--sda-font-display); font-size:1.1rem;">${code}</p>
         <p style="font-weight:600; margin:4px 0;">${desc.title}</p>
         <p style="color:var(--sda-text-muted); font-size:0.9rem;">${desc.detail}</p>
@@ -150,7 +156,8 @@ function renderCodesList(container) {
   });
 
   listEl.querySelector('[data-export-pdf]')?.addEventListener('click', async () => {
-    const blob = generateDtcPdfReport(currentCodes, currentReadAt);
+    const { generateDtcPdfReport } = await import('../diagnostics/dtc-report-pdf.js');
+    const blob = generateDtcPdfReport([...currentCodes, ...pendingCodes], currentReadAt);
     if (!await saveAndShareReport(blob, `ariza-kodlari-${currentReadAt}.pdf`)) window.alert('Rapor paylaşılamadı.');
   });
 }

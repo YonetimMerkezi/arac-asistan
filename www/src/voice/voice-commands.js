@@ -17,7 +17,6 @@ import { getLivePidValue } from '../core/vehicle-live-data-store.js';
 import { getLastPosition } from '../core/gps-tracker.js';
 import { getFavoriteLocation } from '../maps/favorites-store.js';
 import { getSpeedLimitNear } from '../maps/speed-limit-service.js';
-import { startFavoriteNavigation } from '../ui/navigation-drive-view.js';
 import { navigateTo } from '../core/view-router.js';
 import { findNearbyPoi } from '../maps/poi-search.js';
 import { getFuelPrices } from '../maps/fuel-price-service.js';
@@ -191,6 +190,7 @@ async function navigateToFavorite(favoriteId, label) {
   }
   navigateTo('navigation-drive');
   // Başarılıysa navigasyon kendi "başladı" cümlesini okur; burada tekrarlanmaz.
+  const { startFavoriteNavigation } = await import('../ui/navigation-drive-view.js');
   return await startFavoriteNavigation(favoriteId) ? '' : 'Rota şu anda hesaplanamadı. Konumunuzu ve internet bağlantınızı kontrol edin.';
 }
 

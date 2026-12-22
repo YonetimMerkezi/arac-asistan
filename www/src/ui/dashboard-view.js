@@ -25,7 +25,7 @@ import { registerRefreshHandler } from '../core/refresh-registry.js';
 import { renderEditModePanel } from './dashboard-edit-panel.js';
 import { iconMarkup } from './icons.js';
 import { queryPid, queryPidPair } from '../obd/elm327.js';
-import { readLitersPerHour, estimateLitersPer100Km } from '../fuel/instant-consumption.js';
+import { readLitersPerHour, estimateLitersPer100Km, canEstimateFuel } from '../fuel/instant-consumption.js';
 import { getWidgetDefinition, GEAR_WIDGET } from '../obd/widget-registry.js';
 import { isGearFeatureOn, onGearChange } from '../core/gear-advisor.js';
 import { getState as getBluetoothState, onStateChange, tryAutoConnect, scanAndConnectElm } from '../bluetooth/bluetooth-manager.js';
@@ -148,7 +148,7 @@ function showGearAdvice(advice) {
   card.classList.toggle('sda-gear-up', advice?.type === 'up');
   card.classList.toggle('sda-gear-down', advice?.type === 'down');
   const text = advice ? `${advice.type === 'up' ? '▲' : '▼'} ${advice.gear}` : '';
-  if (card.dataset.gearAdvice !== text) card.dataset.gearAdvice = text;
+  if (card.dataset.gearTip !== text) card.dataset.gearTip = text;
 }
 
 /**
@@ -443,7 +443,8 @@ function applySupportedPidVisibility() {
     const def = getWidgetDefinition(pid);
     const requiredPids = def?.requiresPids ?? [pid];
     const supported = (lastSupportedPids.length === 0 || requiredPids.every((p) => lastSupportedPids.includes(p)))
-      && (pid !== GEAR_WIDGET || isGearFeatureOn());
+      && (pid !== GEAR_WIDGET || isGearFeatureOn())
+      && (pid !== 'CALC_L100' || lastSupportedPids.length === 0 || canEstimateFuel());
     card.hidden = !supported;
     // Kartın satır içi display:flex değeri hidden özniteliğini ezdiği için gizleme display ile de yapılır.
     card.style.display = supported ? 'flex' : 'none';

@@ -13,7 +13,7 @@
  * ---------------------------------------------------------------------------
  */
 
-import { lonLatToTile, osmTileUrl } from './offline-tile-layer.js';
+import { lonLatToTile, osmTileUrl } from './osm-tiles.js';
 import { runOverpassQuery, buildBboxNodeQuery } from './overpass-client.js';
 import { saveTileBlob, saveRegion, savePois } from './offline-region-store.js';
 import { logInfo, logWarn } from '../core/logger.js';

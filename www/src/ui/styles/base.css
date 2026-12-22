@@ -538,7 +538,7 @@
 .sda-gear-down { --gear: #ff8a3d; }
 .sda-card:is(.sda-gear-up, .sda-gear-down) { animation: sda-gear-blink 0.7s steps(1) infinite; }
 .sda-card:is(.sda-gear-up, .sda-gear-down)::after {
-  content: attr(data-gear-advice);
+  content: attr(data-gear-tip);
   position: absolute;
   top: 8px;
   right: 8px;

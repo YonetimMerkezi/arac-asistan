@@ -14,109 +14,20 @@
  * ---------------------------------------------------------------------------
  */
 
-import L from 'leaflet';
 import { matchStationByName, getProvinceFuelPrices, getLpgProvider, resolveLpgPrice, getPriceFreshness } from '../maps/fuel-price-service.js';
 import { getFuelStationCache, forceRefreshFuelStationCache } from '../maps/fuel-station-cache.js';
 import { isFavoriteBrand, toggleFavoriteBrand } from '../core/favorite-brands-store.js';
 import { getAssignedBrand, assignBrand, removeStation, assignLpgProvider, getStationPrice, setStationPrice } from '../maps/station-brand-store.js';
 import { setPendingFuelSelection } from '../core/pending-fuel-selection.js';
 import { navigateTo } from '../core/view-router.js';
-import { brandBadgeMarkup, brandMarkerMarkup, brandColor } from './components/brand-badge.js';
+import { brandBadgeMarkup, brandColor } from './components/brand-badge.js';
 import { BRAND_CATALOG, nameHasBrand, resolveBrandVisual, normalizeBrandKey } from '../core/brand-catalog.js';
 import { openModal, closeModal } from './components/modal.js';
 import { iconMarkup } from './icons.js';
+import { escapeHtml } from '../core/html.js';
 
 /** @type {string[]} "LPG Sağlayıcı" açılır menüsünde sunulan yaygın seçenekler - liste dışı bir sağlayıcı için "Diğer..." seçilip elle yazılabilir. */
 const KNOWN_LPG_PROVIDERS = ['Aygaz', 'Milangaz', 'İpragaz', 'Balpet', 'Lipetgaz', 'Turkuaz Gaz'];
-
-/** @type {import('leaflet').Marker[]} Yalnızca bu panelin çizdiği işaretçiler (navigation-view.js'in genel POI işaretçilerinden ayrı). */
-let fitPending = true;
-let fuelMarkers = [];
-
-/** @type {string|null} Seçili marka filtresi (null = Tümü). */
-let selectedBrandFilter = null;
-
-/**
- * Bir kategori değişiminde (ör. Yakıt'tan Otopark'a geçilirken) çağrılmalıdır -
- * bu panelin işaretçilerini haritadan kaldırır ve filtre seçimini sıfırlar.
- * @param {import('leaflet').Map} map
- */
-/** Bir sonraki çizimde haritayı istasyonlara sığdırır (kategori düğmesine basılınca). */
-export function requestFuelFit() { fitPending = true; }
-
-export function clearFuelPanel(map) {
-  fuelMarkers.forEach((m) => map.removeLayer(m));
-  fuelMarkers = [];
-  selectedBrandFilter = null;
-  fitPending = true;
-}
-
-/**
- * Yakıt panelinin TAMAMINI (filtre sekmeleri + işaretçiler + liste + bölge
- * fiyat tablosu) çizer. Hem canlı arama hem önbellek güncellemesi yolundan
- * çağrılabilir (kod tekrarını önler).
- * @param {Object} args
- * @param {import('leaflet').Map} args.map
- * @param {HTMLElement} args.container - navigation-view.js'in ana konteyneri.
- * @param {import('../maps/poi-search.js').PoiResult[]} args.results
- * @param {import('../maps/fuel-price-service.js').FuelStationPrice[]} args.prices
- * @param {{il: string, ilce: string}|null} args.location
- * @param {number} [args.fetchedAt] - Bu verinin çekildiği an (Date.now()) - "X dk önce
- *   güncellendi" metni ve elle yenileme düğmesi için kullanılır.
- */
-export function renderFuelPanel({ map, container, results, prices, location, fetchedAt }) {
-  const listEl = container.querySelector('[data-poi-list]');
-  const priceTableEl = container.querySelector('[data-price-table]');
-  const statusEl = container.querySelector('[data-status]');
-  const filterEl = container.querySelector('[data-brand-filter]');
-
-  const rerender = () => renderFuelPanel({ map, container, results, prices, location, fetchedAt });
-
-  renderBrandFilterTabs(filterEl, prices, rerender);
-
-  const filtered = selectedBrandFilter
-    ? results.filter((poi) => sameBrand(resolveStationBrand(poi, prices), selectedBrandFilter))
-    : results;
-
-  renderMarkersAndList({ map, filtered, prices, listEl, statusEl, location, onChange: rerender });
-
-  // Bölgedeki TÜM dağıtıcıların fiyatı - haritadaki yakın istasyonlarla
-  // eşleştirmeye ÇALIŞMADAN, bağımsız bir "tüm firmalar" tablosu. OSM'deki
-  // marka etiketleri çoğu istasyonda eksik olduğu için bu, "en azından
-  // bölgedeki tüm fiyatları güvenilir şekilde gör" ihtiyacını karşılar.
-  if (priceTableEl) {
-    if (location && prices.some((p) => p.benzin !== null)) {
-      // NOT: LPG "ödünç fiyat" çözümlemesi (bkz. resolveLpgPrice) saf LPG
-      // firmalarının (Aygaz, Milangaz vb.) satırlarına ihtiyaç duyar - o
-      // satırların benzin'i null olduğu için aşağıdaki filtre onları
-      // GÖSTERİM listesinden eler, ama çözümleme için tam `prices` listesi
-      // ayrıca (4. parametre) gönderilir.
-      renderRegionPriceTable(priceTableEl, prices.filter((p) => p.benzin !== null), location, prices, fetchedAt);
-    } else {
-      renderFuelPriceEmptyState(priceTableEl, fetchedAt);
-    }
-  }
-}
-
-/**
- * Fiyat verisi henüz gelmemişken (yeni/hiç ziyaret edilmemiş bölge, ya da
- * geçici bir ağ aksaklığı) gösterilen sade durum: kısa açıklama + elle
- * yenileme düğmesi - kullanıcı 15 dakikalık otomatik tazelemeyi beklemek
- * zorunda kalmasın diye.
- * @param {HTMLElement} priceTableEl
- * @param {number} [fetchedAt]
- */
-function renderFuelPriceEmptyState(priceTableEl, fetchedAt) {
-  priceTableEl.innerHTML = `
-    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px;">
-      <p class="sda-card__label" style="margin:0;">Bu bölge için fiyat verisi henüz yok.${lastUpdatedSuffix(fetchedAt)}</p>
-      <button type="button" data-fuel-price-refresh class="sda-btn sda-btn--secondary" style="flex-shrink:0; padding:6px 10px; white-space:nowrap;">
-        ${iconMarkup('refresh', { size: 16 })} Güncelle
-      </button>
-    </div>
-  `;
-  bindFuelPriceRefreshButton(priceTableEl);
-}
 
 /**
  * "X dk önce güncellendi" biçiminde küçük bir ek metin üretir (fetchedAt
@@ -248,47 +159,6 @@ function lpgProviderBadgeMarkup(lpgResolved) {
   return `<span class="sda-card__label" style="display:block; font-size:0.72rem; opacity:0.8; margin-top:2px;">${lpgResolved.viaProvider} fiyatı</span>`;
 }
 
-/**
- * "Tümü" + bölgedeki her markanın kendi renginde bir filtre sekmesini çizer.
- * Bir sekmeye dokunmak yalnızca haritadaki/listedeki YAKIN istasyonları
- * filtreler - alttaki "tüm firmalar" fiyat tablosu her zaman TAM kalır.
- * @param {HTMLElement|null} filterEl
- * @param {import('../maps/fuel-price-service.js').FuelStationPrice[]} prices
- * @param {() => void} onChange
- */
-function renderBrandFilterTabs(filterEl, prices, onChange) {
-  if (!filterEl) return;
-  if (prices.length === 0) {
-    filterEl.innerHTML = '';
-    return;
-  }
-
-  const brands = [...new Set(prices.map((p) => p.dagitici))].sort((a, b) => a.localeCompare(b, 'tr'));
-
-  const tabs = [
-    { label: 'Tümü', brand: null, color: 'var(--sda-bg-elevated-hover)', textColor: 'var(--sda-text-primary)' },
-    ...brands.map((brand) => ({ label: brand, brand, color: brandColor(brand), textColor: '#FFFFFF' })),
-  ];
-
-  filterEl.innerHTML = tabs.map((tab) => `
-    <button type="button" data-brand-tab="${tab.brand ?? ''}" class="sda-chip"
-      aria-current="${selectedBrandFilter === tab.brand}"
-      style="background:${selectedBrandFilter === tab.brand ? tab.color : 'var(--sda-bg-elevated)'};
-             color:${selectedBrandFilter === tab.brand ? tab.textColor : 'var(--sda-text-muted)'};">
-      ${tab.label}
-    </button>
-  `).join('');
-
-  filterEl.querySelectorAll('[data-brand-tab]').forEach((tab) => {
-    tab.addEventListener('click', () => {
-      const value = tab.getAttribute('data-brand-tab');
-      selectedBrandFilter = value || null;
-      fitPending = true;
-      onChange();
-    });
-  });
-}
-
 /** Bölgedeki markaların ortanca fiyatı (yoksa null). */
 function medianPrice(prices, field) {
   const values = (prices ?? []).map((p) => p[field]).filter((v) => Number.isFinite(v) && v > 0).sort((a, b) => a - b);
@@ -321,85 +191,6 @@ export function effectiveStationPrice(poi, brand, prices) {
 }
 
 /**
- * Yakıt işaretçilerini (markaya göre RENKLİ) ve liste satırlarını çizer.
- * Bir işaretçiye/satıra dokununca marka atama + fiyat modalı açılır.
- * @param {Object} args
- * @param {import('leaflet').Map} args.map
- * @param {import('../maps/poi-search.js').PoiResult[]} args.filtered
- * @param {import('../maps/fuel-price-service.js').FuelStationPrice[]} args.prices
- * @param {HTMLElement|null} args.listEl
- * @param {HTMLElement|null} args.statusEl
- * @param {{il: string, ilce: string}|null} args.location
- * @param {() => void} args.onChange - Marka ataması değişince listeyi yeniden çizmek için.
- */
-function renderMarkersAndList({ map, filtered, prices, listEl, statusEl, location, onChange }) {
-  fuelMarkers.forEach((m) => map.removeLayer(m));
-
-  fuelMarkers = filtered.slice(0, 15).map((poi) => {
-    const brand = resolveStationBrand(poi, prices);
-    // Pinin üstünde benzin (+ LPG) fiyatı: navigasyon haritasıyla aynı görünüm; elle girilen fiyat ✎ ile işaretlenir.
-    const eff = effectiveStationPrice(poi, brand, prices);
-    const fmt = (v) => (Number.isFinite(Number(v)) ? Number(v).toFixed(2).replace('.', ',') : '–');
-    const priceTag = eff.benzin || eff.lpg
-      ? `<div style="position:absolute;left:50%;top:-32px;transform:translateX(-50%);padding:2px 6px;border-radius:8px;background:#FFD54A;color:#1c1500;font:900 11px/1.15 system-ui,sans-serif;border:1.5px solid ${eff.manual ? '#16a34a' : '#1c1500'};white-space:nowrap;text-align:center">${eff.manual ? '✎ ' : eff.approx ? '≈' : ''}${eff.benzin ? fmt(eff.benzin) : '–'}${eff.lpg ? `<span style="display:block;font-size:10px">LPG ${fmt(eff.lpg)}</span>` : ''}</div>`
-      : '';
-    const marker = L.marker([poi.lat, poi.lon], {
-      icon: L.divIcon({ className: 'sda-brand-marker', html: `<div style="position:relative;width:30px;height:30px">${priceTag}${brandMarkerMarkup(brand)}</div>`, iconSize: [30, 30], iconAnchor: [15, 30] }),
-    }).addTo(map);
-    marker.on('click', () => openStationModal({ poi, prices, location, onSaved: onChange }));
-    return marker;
-  });
-
-  if (listEl) {
-    if (filtered.length === 0) {
-      listEl.innerHTML = '';
-    } else {
-      listEl.innerHTML = filtered.slice(0, 15).map((poi, index) => {
-        const brand = resolveStationBrand(poi, prices);
-        const eff = effectiveStationPrice(poi, brand, prices);
-        const priceLine = eff.hasAny
-          ? `${eff.manual ? '✎ ' : eff.approx ? 'Yaklaşık · ' : ''}Benzin ${eff.benzin ?? '-'} ₺ · Motorin ${eff.motorin ?? '-'} ₺${eff.lpg ? ` · LPG ${eff.lpg} ₺` : ''}`
-          : 'Fiyat bilgisi yok';
-        return `
-          <button type="button" data-fuel-row="${index}" class="sda-card" style="display:flex; align-items:center; gap:10px; width:100%; text-align:left; margin-bottom:6px; border:none;">
-            ${brandBadgeMarkup(brand, { size: 34 })}
-            <span style="flex:1; min-width:0;">
-              <span class="sda-card__value" style="font-size:0.92rem; display:block;">${poi.name}</span>
-              <span class="sda-card__label" style="margin:2px 0 0 0; display:block;">${priceLine}</span>
-            </span>
-            <span class="sda-card__label" style="white-space:nowrap;">${poi.distanceKm.toFixed(1)} km</span>
-          </button>
-        `;
-      }).join('');
-
-      listEl.querySelectorAll('[data-fuel-row]').forEach((row) => {
-        row.addEventListener('click', () => {
-          const index = Number(row.getAttribute('data-fuel-row'));
-          const poi = filtered[index];
-          if (!poi) return;
-          map.setView([poi.lat, poi.lon], 16);
-          openStationModal({ poi, prices, location, onSaved: onChange });
-        });
-      });
-    }
-  }
-
-  // Haritayı yalnızca ilk çizimde / kategori ya da marka değişince sığdır; fiyat kaydı, önbellek yenilemesi gibi
-  // arka plan yeniden çizimleri kullanıcının yakınlaştırdığı haritayı geri uzaklaştırmasın.
-  if (filtered.length > 0 && fitPending) {
-    fitPending = false;
-    const bounds = L.latLngBounds(filtered.slice(0, 15).map((p) => [p.lat, p.lon]));
-    map.fitBounds(bounds, { padding: [32, 32] });
-  }
-
-  if (statusEl) {
-    statusEl.textContent = filtered.length > 0
-      ? `${filtered.length} sonuç bulundu, en yakını ${filtered[0].distanceKm.toFixed(1)} km`
-      : 'Bu bölgede OpenStreetMap üzerinde kayıtlı sonuç bulunamadı.';
-  }
-}
-
-/**
  * Bir istasyona dokununca açılan alt-sayfa: istasyon adı, mevcut çözülen
  * marka, elle marka atama açılır menüsü + Kaydet, ve o markanın güncel
  * fiyat tablosu ("İstasyona tıkla, markayı ildeki firmalardan seç, kaydet"
@@ -429,7 +220,7 @@ export function openStationModal({ poi, prices, location, onSaved }) {
     <div style="display:flex; align-items:center; gap:10px; margin-bottom:var(--sda-space-4);">
       <span data-station-badge>${brandBadgeMarkup(currentBrand, { size: 44 })}</span>
       <div>
-        <p class="sda-card__value" style="font-size:1rem; margin:0;">${poi.name}</p>
+        <p class="sda-card__value" style="font-size:1rem; margin:0;">${escapeHtml(poi.name)}</p>
         <p class="sda-card__label" style="margin:2px 0 0 0;">${poi.distanceKm.toFixed(1)} km uzaklıkta</p>
       </div>
     </div>

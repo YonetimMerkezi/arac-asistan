@@ -14,6 +14,7 @@
 import { openModal } from './components/modal.js';
 import { downloadRegion } from '../maps/offline-region-download.js';
 import { listRegions, deleteRegion } from '../maps/offline-region-store.js';
+import { escapeHtml } from '../core/html.js';
 import { iconMarkup } from './icons.js';
 
 /** @type {number} Bölgeyi "yakınlaşmış" (sürüş) zoom seviyelerinde kullanılabilir kılmak için mevcut zoom'a göre aralık. */
@@ -24,7 +25,7 @@ const MAX_ALLOWED_ZOOM = 17;
 
 /**
  * Bölge indirme/yönetim modalını açar.
- * @param {import('leaflet').Map} map
+ * @param {import('maplibre-gl').Map} map
  */
 export function openOfflineRegionPanel(map) {
   const bodyHtml = `
@@ -126,7 +127,7 @@ async function renderRegionList(listEl) {
   listEl.innerHTML = regions.map((region) => `
     <div class="sda-card" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
       <span>
-        <span class="sda-card__value" style="font-size:0.9rem; display:block;">${region.name}</span>
+        <span class="sda-card__value" style="font-size:0.9rem; display:block;">${escapeHtml(region.name)}</span>
         <span class="sda-card__label">${region.tileCount} karo · ${region.poiCount} nokta · ${formatDate(region.downloadedAt)}</span>
       </span>
       <button type="button" data-delete-region="${region.id}" class="sda-nav-btn" style="background:var(--sda-danger-soft); padding:6px;">

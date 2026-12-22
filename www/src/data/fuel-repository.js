@@ -25,8 +25,9 @@ import { getDb } from './database.js';
 export async function addFuelPurchase(purchase) {
   const db = getDb();
   const result = await db.run(
-    'INSERT INTO fuel_purchases (purchased_at, liters, amount, odometer_km, price_per_liter) VALUES (?, ?, ?, ?, ?)',
-    [purchase.purchased_at, purchase.liters, purchase.amount, purchase.odometer_km ?? null, purchase.price_per_liter ?? null],
+    'INSERT INTO fuel_purchases (purchased_at, liters, amount, odometer_km, price_per_liter, fuel_type, full_tank) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [purchase.purchased_at, purchase.liters, purchase.amount, purchase.odometer_km ?? null, purchase.price_per_liter ?? null,
+      purchase.fuel_type ?? null, purchase.full_tank ? 1 : 0],
   );
   return result.changes?.lastId ?? -1;
 }

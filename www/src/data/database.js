@@ -81,6 +81,22 @@ CREATE TABLE IF NOT EXISTS dtc_history (
 );
 `;
 
+/** Sonradan eklenen sütunlar: eski kurulumların tablosuna da eklenir. */
+const ADDED_COLUMNS = [
+  ['fuel_purchases', 'fuel_type', 'TEXT'],
+  ['fuel_purchases', 'full_tank', 'INTEGER'],
+];
+
+async function addMissingColumns() {
+  for (const [table, column, type] of ADDED_COLUMNS) {
+    try {
+      await db.query(`SELECT ${column} FROM ${table} LIMIT 1`);
+    } catch {
+      await db.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${type};`);
+    }
+  }
+}
+
 /** @type {SQLiteConnection} */
 const sqliteConnection = new SQLiteConnection(CapacitorSQLite);
 
@@ -105,6 +121,7 @@ export async function initDatabase() {
 
     await db.open();
     await db.execute(SCHEMA_SQL);
+    await addMissingColumns();
     logInfo('database', 'Veritabanı hazır');
   } catch (error) {
     logError('database', 'Veritabanı başlatılamadı', error);

@@ -10,6 +10,9 @@
 
 import { onStateChange as onBluetoothStateChange } from '../bluetooth/bluetooth-manager.js';
 import { onPosition } from '../core/gps-tracker.js';
+import { computeFuelStats } from '../fuel/fuel-stats.js';
+import { listFuelPurchases } from '../data/fuel-repository.js';
+import { syncReminders } from '../maintenance/maintenance-reminder.js';
 import { readLitersPerHour } from '../fuel/instant-consumption.js';
 import { createTrip, updateTripSummary, addTripPoint, deleteInvalidTrips, recoverUnfinishedTrips } from '../data/trip-repository.js';
 import { haversineDistanceKm } from './geo-utils.js';
@@ -212,7 +215,13 @@ async function stopTrip() {
   if (tripId < 0) return;
 
   try {
-    await updateTripSummary(tripId, { end_time: endedAt, ...summaryOf(finished, endedAt) });
+    const { costPerKm } = computeFuelStats(await listFuelPurchases(500));
+    await updateTripSummary(tripId, {
+      end_time: endedAt,
+      ...summaryOf(finished, endedAt),
+      fuel_cost: costPerKm === null ? null : round2(finished.distanceKm * costPerKm),
+    });
+    void syncReminders();
     logInfo('trip-recorder', `Yolculuk bitti (id: ${tripId}, ${round2(finished.distanceKm)} km)`);
   } catch (error) {
     logError('trip-recorder', 'Yolculuk özeti kaydedilemedi', error);

@@ -10,6 +10,7 @@
 import { Preferences } from '@capacitor/preferences';
 import { listMaintenanceItems } from '../data/maintenance-repository.js';
 import { getEstimatedOdometerKm } from '../fuel/odometer-estimator.js';
+import { syncMaintenanceNotifications } from '../core/notifications.js';
 import { getMaintenanceStatus } from './maintenance-status.js';
 import { speak } from '../voice/tts.js';
 import { logInfo } from '../core/logger.js';
@@ -61,6 +62,12 @@ export async function getNextUpcomingMaintenance() {
     .sort((a, b) => distance(a) - distance(b));
 
   return withRemaining[0] ?? null;
+}
+
+/** Telefon bildirimlerini güncel kalemlere ve kilometreye göre yeniden kurar. */
+export async function syncReminders() {
+  const [items, odometerKm] = await Promise.all([listMaintenanceItems(), getEstimatedOdometerKm()]);
+  await syncMaintenanceNotifications(items, odometerKm);
 }
 
 /** Bakım yapıldı/silindi: bir sonraki süresi dolduğunda yeniden hatırlatılsın. */

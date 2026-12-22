@@ -121,7 +121,7 @@ function defaultTimeoutFor(command) {
   // Mod 01 veri komutları (yanıt sayılı "010C1" ve çoklu "010C0D1" dahil; eskiden bunlar 4 sn bekliyordu).
   // İlk keşif sorgusu (0100) çağıran tarafından uzun zaman aşımıyla gönderilir.
   if (expectedPidsOf(command)) return PID_TIMEOUT_MS;
-  if (/^ATZ$/i.test(command) || /^0[349]/.test(command)) return SLOW_TIMEOUT_MS;
+  if (/^ATZ$/i.test(command) || /^0[3479]/.test(command)) return SLOW_TIMEOUT_MS;
   return DEFAULT_TIMEOUT_MS;
 }
 
@@ -637,14 +637,22 @@ export async function readFuelType() {
  * @returns {Promise<string[]|null>} ör. ["P0301", "P0420"]. Kod yoksa boş dizi; araç yanıt vermediyse null
  *   ("okunamadı" ile "arıza yok" karışmasın).
  */
-export async function readDtcCodes() {
+export const readDtcCodes = () => readCodes('03', '43');
+
+/**
+ * Bekleyen kodlar (Mod 07): arıza lambası yanmadan önce kaydedilen, henüz doğrulanmamış arızalar.
+ * @returns {Promise<string[]|null>}
+ */
+export const readPendingDtcCodes = () => readCodes('07', '47');
+
+async function readCodes(command, echo) {
   try {
-    const response = await sendCommand('03');
+    const response = await sendCommand(command);
     const kind = classifyResponse(response);
     if (kind === 'ecu-error' || kind === 'unknown-command') return null;
-    return parseDtcResponse(response, '43');
+    return parseDtcResponse(response, echo);
   } catch (error) {
-    logWarn('elm327', 'Arıza kodları okunamadı', error);
+    logWarn('elm327', `Arıza kodları okunamadı (${command})`, error);
     return null;
   }
 }

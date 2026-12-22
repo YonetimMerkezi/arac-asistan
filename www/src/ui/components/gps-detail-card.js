@@ -41,7 +41,7 @@ export function mountGpsDetailCard(container) {
 
   unsubscribe = onPosition((position) => {
     const fieldsEl = container.querySelector('[data-gps-fields]');
-    if (!fieldsEl) return;
+    if (!fieldsEl || body?.style.display === 'none') return;
 
     fieldsEl.innerHTML = [
       ['Enlem', `${position.latitude.toFixed(5)}°`],

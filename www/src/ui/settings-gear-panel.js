@@ -6,6 +6,7 @@
  */
 
 import { groupMarkup, rowMarkup, segMarkup, switchMarkup, setSwitch } from './settings-ui.js';
+import { getEngineCc, setEngineCc } from '../fuel/instant-consumption.js';
 import { getGearSettings, setGearSettings, getGearState, onGearChange, resetGearLearning } from '../core/gear-advisor.js';
 
 /** Ayar adı -> değerin metinden çevrilmesi. */
@@ -25,7 +26,8 @@ export function gearPanelMarkup() {
         <button type="button" data-gear-reset class="sda-btn sda-btn--secondary sda-btn--sm">Sıfırla</button>
       </div>
     </div>
-  `)}`;
+  `)}
+  ${groupMarkup(rowMarkup({ title: 'Motor hacmi (cm³)', desc: 'Örneğin 1.4 motor için 1400. Hava akış sensörü olmayan araçta tüketim bununla tahmin edilir', control: '<input type="number" inputmode="numeric" data-engine-cc class="sda-select" placeholder="1400" aria-label="Motor hacmi" style="width:92px">' }))}`;
 }
 
 let unsubscribe = null;
@@ -68,6 +70,11 @@ export function bindGearPanel(container) {
     reset.textContent = 'Sıfırla';
     await resetGearLearning();
   });
+  const cc = container.querySelector('[data-engine-cc]');
+  if (cc) {
+    cc.value = getEngineCc() ?? '';
+    cc.addEventListener('change', async () => { await setEngineCc(Number(cc.value)); cc.value = getEngineCc() ?? ''; });
+  }
   sync();
   unsubscribe?.();
   unsubscribe = onGearChange(showStatus);

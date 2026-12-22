@@ -31,8 +31,11 @@ const isWatch = process.argv.includes('--watch');
 
 /** @type {import('esbuild').BuildOptions} */
 const buildOptions = {
-  entryPoints: [path.join(__dirname, 'www/src/core/app-init.js')],
-  outfile: path.join(__dirname, 'www/dist/app.bundle.js'),
+  entryPoints: { 'app.bundle': path.join(__dirname, 'www/src/core/app-init.js') },
+  outdir: path.join(__dirname, 'www/dist'),
+  // import() ile çağrılan bölümler (harita, bulut, rapor, grafik) ayrı dosyalara çıkar, gerekince yüklenir.
+  splitting: true,
+  chunkNames: 'parca-[hash]',
   bundle: true,
   format: 'esm',
   target: ['es2022', 'chrome100'],
@@ -63,6 +66,7 @@ function checkIcons() {
  */
 async function run() {
   // MapLibre'nin stil dosyası: index.html bunu ./dist/maplibre-gl.css olarak yükler.
+  fs.rmSync(path.join(__dirname, 'www/dist'), { recursive: true, force: true }); // eski parçalar APK'ya girmesin
   fs.mkdirSync(path.join(__dirname, 'www/dist'), { recursive: true });
   fs.copyFileSync(
     path.join(__dirname, 'node_modules/maplibre-gl/dist/maplibre-gl.css'),
@@ -74,7 +78,6 @@ async function run() {
     path.join(__dirname, 'www/dist/leaflet.css'),
   );
   fs.cpSync(path.join(__dirname, 'node_modules/leaflet/dist/images'), path.join(__dirname, 'www/dist/images'), { recursive: true });
-  fs.rmSync(path.join(__dirname, 'www/dist/app.bundle.js.map'), { force: true });
   checkIcons();
   if (isWatch) {
     const ctx = await esbuild.context(buildOptions);
