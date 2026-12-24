@@ -20,7 +20,8 @@ import {
 } from '../core/background-service.js';
 import { isKeepAwakeEnabled, setKeepAwakeEnabled } from '../core/keep-awake.js';
 import { getOwnerName, setOwnerName } from '../core/owner-name-store.js';
-import { getVehicleMarkerShape, setVehicleMarkerShape } from '../core/vehicle-marker-preference.js';
+import { getVehicleMarker, setVehicleMarker } from '../core/vehicle-marker-preference.js';
+import { VEHICLE_COLORS, VEHICLE_SHAPES, drawVehicle } from '../maps/vehicle-3d.js';
 
 /**
  * @param {HTMLElement} container
@@ -102,30 +103,40 @@ export function bindBootNotificationToggle(container) {
   });
 }
 
-/**
- * Haritadaki araç işaretçisinin şeklini (nokta/ok/araba) seçen düğme grubunu
- * bağlar.
- * @param {HTMLElement} container
- */
-export function bindVehicleMarkerShapeSelector(container) {
-  const buttons = container.querySelectorAll('[data-marker-shape]');
-  if (buttons.length === 0) return;
+/** Haritadaki araç göstergesi: şekiller seçili renkle, haritadaki gibi 3B çizilir. */
+export function vehicleMarkerMarkup() {
+  return `
+    <div class="sda-car-shapes">${VEHICLE_SHAPES.map(([key, label]) => `
+      <button type="button" data-marker-shape="${key}" aria-pressed="false"><canvas width="216" height="162"></canvas><span>${label}</span></button>`).join('')}
+    </div>
+    <div class="sda-car-colors">${VEHICLE_COLORS.map(([key, label, hex]) => `
+      <button type="button" data-marker-color="${key}" aria-label="${label}" aria-pressed="false" style="--c:${hex}"></button>`).join('')}
+    </div>`;
+}
 
-  const updateActive = (shape) => {
-    buttons.forEach((button) => {
-      const isActive = button.getAttribute('data-marker-shape') === shape;
-      if (isActive) button.setAttribute('aria-current', 'page');
-      else button.removeAttribute('aria-current');
-    });
+/** @param {HTMLElement} container */
+export function bindVehicleMarkerSelector(container) {
+  const shapes = [...container.querySelectorAll('[data-marker-shape]')];
+  const colors = [...container.querySelectorAll('[data-marker-color]')];
+  if (!shapes.length) return;
+  let drawnColor = null;
+  const sync = () => {
+    const { shape, color } = getVehicleMarker();
+    shapes.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.markerShape === shape)));
+    colors.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.markerColor === color)));
+    if (drawnColor === null || drawnColor === color) return;
+    drawnColor = color;
+    shapes.forEach((b) => drawVehicle(b.querySelector('canvas'), { shape: b.dataset.markerShape, color, pitch: 62, bearing: b.dataset.markerShape === 'arrow' ? -20 : 145, zoom: 1.25, ground: false }));
   };
-
-  updateActive(getVehicleMarkerShape());
-
-  buttons.forEach((button) => {
-    button.addEventListener('click', async () => {
-      const shape = button.getAttribute('data-marker-shape');
-      await setVehicleMarkerShape(shape);
-      updateActive(shape);
-    });
+  shapes.forEach((b) => b.addEventListener('click', () => { void setVehicleMarker({ shape: b.dataset.markerShape }); sync(); }));
+  colors.forEach((b) => b.addEventListener('click', () => { void setVehicleMarker({ color: b.dataset.markerColor }); sync(); }));
+  sync();
+  // Önizlemeler ancak bölüm ekrana gelince çizilir; açılışı bekletmez.
+  const observer = new IntersectionObserver((entries) => {
+    if (!entries.some((entry) => entry.isIntersecting)) return;
+    observer.disconnect();
+    drawnColor = '';
+    sync();
   });
+  observer.observe(shapes[0]);
 }

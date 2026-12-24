@@ -22,7 +22,7 @@ import {
   onStateChange as onBluetoothStateChange,
 } from '../bluetooth/bluetooth-manager.js';
 import { getLastPosition } from '../core/gps-tracker.js';
-import { bindBackgroundServiceToggle, bindKeepAwakeToggle, bindOwnerNameInput, bindBootNotificationToggle, bindVehicleMarkerShapeSelector } from './settings-preferences-panel.js';
+import { bindBackgroundServiceToggle, bindKeepAwakeToggle, bindOwnerNameInput, bindBootNotificationToggle, bindVehicleMarkerSelector, vehicleMarkerMarkup } from './settings-preferences-panel.js';
 import { bindBackupPanel } from './settings-backup-panel.js';
 import { updatePanelMarkup, bindUpdatePanel } from './settings-update-panel.js';
 import { gearPanelMarkup, bindGearPanel } from './settings-gear-panel.js';
@@ -191,8 +191,8 @@ function render(container) {
         control: '<input type="password" data-tomtom-key-input class="sda-select" placeholder="TomTom API anahtarı" autocomplete="off" spellcheck="false"><p class="sda-set-row__desc" data-tomtom-key-status></p>',
       })}
       ${rowMarkup({
-        title: 'Haritadaki araç işaretçisi', stack: true,
-        control: segMarkup('data-marker-shape', [['arrow', 'Ok'], ['car', 'Araba'], ['dot', 'Nokta']]),
+        title: 'Haritadaki araç', stack: true,
+        control: vehicleMarkerMarkup(),
       })}
     `) + `<p class="sda-set-sub">Güncelleme</p>` + groupMarkup(updatePanelMarkup()))}
 
@@ -246,7 +246,7 @@ function render(container) {
   bindKeepAwakeToggle(container);
   bindOwnerNameInput(container);
   bindBootNotificationToggle(container);
-  bindVehicleMarkerShapeSelector(container);
+  bindVehicleMarkerSelector(container);
   bindBackupPanel(container);
   bindUpdatePanel(container);
   bindGreetingPanel(container);

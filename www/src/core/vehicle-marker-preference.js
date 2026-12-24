@@ -1,54 +1,43 @@
 /**
  * vehicle-marker-preference.js
- * ---------------------------------------------------------------------------
- * Haritadaki araç işaretçisinin şekli (nokta/ok/araba) tercihini kalıcı saklar.
- * ---------------------------------------------------------------------------
+ * Haritadaki araç göstergesinin şekli ve rengi (kalıcı).
  */
 
 import { Preferences } from '@capacitor/preferences';
+import { VEHICLE_COLORS, VEHICLE_SHAPES } from '../maps/vehicle-3d.js';
 import { logWarn } from './logger.js';
 
-const STORAGE_KEY = 'sda_vehicle_marker_shape';
+const KEYS = { shape: 'sda_vehicle_marker_shape', color: 'sda_vehicle_marker_color' };
 
-/** @typedef {'dot'|'arrow'|'car'} MarkerShape */
+/** @typedef {{shape: string, color: string}} VehicleMarker */
+/** @type {VehicleMarker} */
+let marker = { shape: 'sedan', color: 'red' };
 
-/** @type {MarkerShape} */
-let cachedShape = 'arrow';
-
-/** @type {Set<(shape: MarkerShape) => void>} */
+/** @type {Set<(marker: VehicleMarker) => void>} */
 const listeners = new Set();
-export function onVehicleMarkerShapeChange(callback) {
+
+/** @param {(marker: VehicleMarker) => void} callback */
+export function onVehicleMarkerChange(callback) {
   listeners.add(callback);
   return () => listeners.delete(callback);
 }
 
-/**
- * @returns {Promise<void>}
- */
 export async function initVehicleMarkerPreference() {
   try {
-    const { value } = await Preferences.get({ key: STORAGE_KEY });
-    if (value === 'dot' || value === 'arrow' || value === 'car') {
-      cachedShape = value;
-    }
+    const [shape, color] = await Promise.all([KEYS.shape, KEYS.color].map(async (key) => (await Preferences.get({ key })).value));
+    const saved = shape === 'car' ? 'sedan' : shape; // eski sürümdeki "Araba"
+    if (VEHICLE_SHAPES.some(([key]) => key === saved)) marker.shape = saved;
+    if (VEHICLE_COLORS.some(([key]) => key === color)) marker.color = color;
   } catch (error) {
     logWarn('vehicle-marker-preference', 'Tercih okunamadı, varsayılan kullanılıyor', error);
   }
 }
 
-/**
- * @returns {MarkerShape}
- */
-export function getVehicleMarkerShape() {
-  return cachedShape;
-}
+export const getVehicleMarker = () => ({ ...marker });
 
-/**
- * @param {MarkerShape} shape
- * @returns {Promise<void>}
- */
-export async function setVehicleMarkerShape(shape) {
-  cachedShape = shape;
-  listeners.forEach((fn) => fn(shape));
-  await Preferences.set({ key: STORAGE_KEY, value: shape });
+/** @param {Partial<VehicleMarker>} partial */
+export async function setVehicleMarker(partial) {
+  marker = { ...marker, ...partial };
+  listeners.forEach((fn) => fn(getVehicleMarker()));
+  await Promise.all(Object.entries(partial).map(([name, value]) => Preferences.set({ key: KEYS[name], value })));
 }

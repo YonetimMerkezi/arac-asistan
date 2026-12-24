@@ -33,7 +33,8 @@ import { resolveStationBrand, openStationModal, effectiveStationPrice, stationBr
 import { brandMarkerMarkup, brandBadgeMarkup } from './components/brand-badge.js';
 import { getDrivingRoute } from '../maps/route-service.js';
 import { loadRouteTraffic, sliceRoute, TRAFFIC_COLORS } from '../maps/route-traffic.js';
-import { getVehicleMarkerShape, onVehicleMarkerShapeChange } from '../core/vehicle-marker-preference.js';
+import { getVehicleMarker, onVehicleMarkerChange } from '../core/vehicle-marker-preference.js';
+import { drawVehicle } from '../maps/vehicle-3d.js';
 import { setNavFullscreen, onNavFullscreenChange } from '../core/nav-fullscreen-state.js';
 import { OFFLINE_PROTOCOL, loadOfflineTile } from '../maps/osm-tiles.js';
 import { openOfflineRegionPanel } from './offline-region-panel.js';
@@ -113,7 +114,9 @@ const S = {
   viewHeading: 0,
   engineRaf: 0,
   engineLast: 0,
-  camLast: 0,
+  camLast: null,
+  carVel: [0, 0],
+  offset: [0, 0],
   camZoom: null,
   camPitch: null,
   routeDrawnAt: 0,
@@ -207,6 +210,13 @@ function formatMeters(m) {
   return `${Math.max(10, Math.round(m / 10) * 10)} m`;
 }
 
+/** Kalan süre: "25 dk", "1 sa 5 dk". */
+function formatRemaining(minutes) {
+  const total = Math.max(1, Math.round(minutes));
+  const hours = Math.floor(total / 60);
+  return hours ? `${hours} sa ${total % 60} dk` : `${total} dk`;
+}
+
 function formatEta(minutes) {
   const eta = new Date(Date.now() + minutes * 60000);
   return `${String(eta.getHours()).padStart(2, '0')}:${String(eta.getMinutes()).padStart(2, '0')}`;
@@ -273,6 +283,7 @@ function ensureLayout() {
       <div id="ndv-faster"><div id="ndv-faster-text"></div><button id="ndv-faster-yes" type="button">Geç</button><button id="ndv-faster-no" type="button" aria-label="Kapat">×</button></div>
       <div id="ndv-turn-card"><div id="ndv-lanes"></div><div id="ndv-turn-arrow">↑</div><div class="ndv-turn-text"><strong id="ndv-turn-distance">--</strong><span id="ndv-turn-instruction">Navigasyon hazır</span><small id="ndv-turn-road"></small></div></div>
     </div>
+    <div id="ndv-trip" aria-label="Hedefe kalan"><strong id="ndv-trip-time">--</strong><div><b id="ndv-trip-dist">--</b><small>kalan yol</small></div><div><b id="ndv-trip-eta">--</b><small>varış</small></div></div>
     <div id="ndv-stats">
       <div class="ndv-stat"><span>HIZ</span><strong id="ndv-stat-speed">0</strong><small>km/sa</small></div>
       <div class="ndv-stat"><span>LİMİT</span><strong id="ndv-stat-limit">--</strong><small>km/sa</small></div>
@@ -424,7 +435,7 @@ function injectCss() {
 #ndv-google-btn{padding:12px;border:0;border-radius:13px;background:#1a73e8;color:#fff;font-size:13px;font-weight:800}
 #ndv-cancel-btn{padding:12px 14px;border:0;border-radius:13px;background:#ff5a5f22;color:#ff5a5f;font-weight:800}
 #ndv-msg{margin:0;text-align:center;font-size:10px;color:#8992a3}
-.ndv-car{width:44px;height:44px;filter:drop-shadow(0 3px 4px rgba(0,0,0,.55))}
+.ndv-car{width:112px;height:112px;pointer-events:none;will-change:transform;z-index:3}
 .ndv-sign{width:30px;height:30px;border-radius:50%;background:#fff;border:3.5px solid #e02020;color:#111;display:flex;align-items:center;justify-content:center;font:900 12px/1 system-ui,sans-serif;box-shadow:0 1px 4px #0006}
 .ndv-dest{font-size:30px;line-height:1;filter:drop-shadow(0 2px 3px rgba(0,0,0,.5))}
 .ndv-cam{width:22px;height:22px;border-radius:6px;background:#dc2626;color:#fff;display:flex;align-items:center;justify-content:center;font:900 12px/1 system-ui;border:2px solid #fff}
@@ -432,6 +443,14 @@ function injectCss() {
 #ndv-root.ndv-fullscreen #ndv-search-row,#ndv-root.ndv-fullscreen #ndv-suggestions,#ndv-root.ndv-fullscreen #ndv-stats,#ndv-root.ndv-fullscreen #ndv-shortcuts,#ndv-root.ndv-fullscreen #ndv-set-favorites,#ndv-root.ndv-fullscreen #ndv-fav-row,#ndv-root.ndv-fullscreen #ndv-summary,#ndv-root.ndv-fullscreen #ndv-action-row,#ndv-root.ndv-fullscreen #ndv-msg{display:none!important}
 #ndv-root.ndv-fullscreen #ndv-map-wrap{border:0;border-radius:0;flex:1 1 auto}
 #ndv-root.ndv-fullscreen #ndv-fullscreen-exit{display:block}
+/* Hedefe kalan süre, yol ve varış saati: dikeyde haritanın altında, yatayda sol altta. */
+#ndv-trip{display:none}
+#ndv-root.ndv-fullscreen #ndv-trip.on{display:flex;flex:0 0 auto;align-items:center;justify-content:space-between;gap:14px;padding:11px 20px calc(11px + env(safe-area-inset-bottom,0px));background:#0e1118;color:#fff;font-variant-numeric:tabular-nums;white-space:nowrap}
+#ndv-trip strong{font-size:27px;line-height:1.1;font-weight:800;color:#3ddc84}
+#ndv-trip div{text-align:right}
+#ndv-trip b{display:block;font-size:20px;line-height:1.15;font-weight:800}
+#ndv-trip small{font-size:12px;color:#aab3c2}
+#ndv-mini #ndv-trip{display:none!important}
 #ndv-root.ndv-fullscreen #ndv-top-info{top:max(10px,env(safe-area-inset-top))}
 #ndv-root.ndv-fullscreen #ndv-turn-card{top:calc(max(10px,env(safe-area-inset-top)) + 76px);right:62px}
 #ndv-root.ndv-fullscreen #ndv-fullscreen-exit{top:max(10px,env(safe-area-inset-top))}
@@ -451,6 +470,9 @@ function injectCss() {
 #ndv-root:not(.ndv-fullscreen) :is(#ndv-google-btn,#ndv-cancel-btn){flex:1 1 auto;padding:9px 8px}
 #ndv-root.ndv-route-ready:not(.ndv-fullscreen) :is(#ndv-stats,#ndv-shortcuts,#ndv-fav-row){display:none!important}
 #ndv-turn-card{top:78px}
+#ndv-root.ndv-fullscreen #ndv-trip.on{position:absolute;z-index:14;left:calc(max(10px,env(safe-area-inset-left)));bottom:max(10px,env(safe-area-inset-bottom));padding:8px 16px;gap:18px;border-radius:15px;background:#0e1118eb}
+#ndv-trip strong{font-size:23px}
+#ndv-trip b{font-size:17px}
 }
 /* Yatay sürüş: dönüş kartı küçük, yarı saydam ve hız rozetlerinin YANINDA; harita görünür kalır. */
 @media(orientation:landscape) and (max-height:520px){
@@ -515,21 +537,25 @@ function injectCss() {
 
 /* ------------------------------------------------------------------ harita */
 
-/** Ayarlar'daki "araç işaretçisi" seçimine göre çizim (ok, araba, nokta). */
-const CAR_SHAPES = {
-  arrow: '<path d="M22 4 L36 38 L22 31 L8 38 Z" fill="#ff7a1a" stroke="#fff" stroke-width="2.5" stroke-linejoin="round"/>',
-  car: '<rect x="13" y="6" width="18" height="33" rx="7" fill="#ff7a1a" stroke="#fff" stroke-width="2.5"/><path d="M16 17 Q22 13 28 17 L27 22 H17 Z M17 32 H27 L28 35 Q22 37 16 35 Z" fill="#1b2028"/>',
-  dot: '<circle cx="22" cy="22" r="9" fill="#ff7a1a" stroke="#fff" stroke-width="3"/>',
-};
-function drawCar(wrap = S.carEl) {
-  if (wrap) wrap.innerHTML = `<svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="20" fill="rgba(35,136,255,.22)"/>${CAR_SHAPES[getVehicleMarkerShape()]}</svg>`;
+const CAR_SIZE = 112;
+
+/** Aracı haritanın o anki eğimi ve aracın ekrandaki yönüyle çizer; açı değişmedikçe yeniden çizilmez. */
+function drawCar(force = false) {
+  const canvas = S.carEl;
+  if (!canvas || !S.map) return;
+  const pitch = S.map.getPitch();
+  const bearing = shortestDelta(S.map.getBearing(), S.viewHeading);
+  if (!force && Math.abs(pitch - S.carPitch) < 0.3 && Math.abs(shortestDelta(S.carBearing, bearing)) < 0.3) return;
+  S.carPitch = pitch;
+  S.carBearing = bearing;
+  drawVehicle(canvas, { ...getVehicleMarker(), pitch, bearing });
 }
 
 function carElement() {
-  const wrap = document.createElement('div');
-  wrap.className = 'ndv-car';
-  drawCar(wrap);
-  return wrap;
+  const canvas = document.createElement('canvas');
+  canvas.className = 'ndv-car';
+  canvas.width = canvas.height = Math.round(CAR_SIZE * Math.min(3, window.devicePixelRatio || 1));
+  return canvas;
 }
 
 function addRouteLayers() {
@@ -598,6 +624,25 @@ function updateRouteLineThrottled() {
   updateRouteLine();
 }
 
+const SATELLITE_PROTOCOL = 'sda-uydu';
+
+/**
+ * Uydu karesi. Kırsalda yakın ölçek görüntüsü yoksa sunucu "Map data not yet available" yazılı kare gönderiyordu;
+ * blankTile=false ile "yok" der. Harita, 404 alınca bir üst ölçeğin gerçek görüntüsünü büyüterek gösterir.
+ */
+async function loadSatelliteTile({ url }, abortController) {
+  const path = url.slice(SATELLITE_PROTOCOL.length + 3);
+  let response = null;
+  try {
+    response = await fetch(`https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${path}?blankTile=false`, { signal: abortController.signal });
+  } catch (error) {
+    if (abortController.signal.aborted) throw error;
+    // Sunucunun "yok" yanıtında CORS başlığı olmadığından tarayıcı onu ağ hatası gibi bildirir: aşağıda 404 sayılır.
+  }
+  if (!response?.ok) throw Object.assign(new Error('Uydu karesi yok'), { status: 404 });
+  return { data: await response.arrayBuffer() };
+}
+
 /** Uydu görünümü: Esri World Imagery karoları, etiketlerin ALTINA ve rota çizgisinin altına eklenir. */
 function applyMapType() {
   const map = S.map;
@@ -605,7 +650,7 @@ function applyMapType() {
   if (S.satellite && !map.getSource('sat')) {
     map.addSource('sat', {
       type: 'raster',
-      tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
+      tiles: [`${SATELLITE_PROTOCOL}://{z}/{y}/{x}`],
       tileSize: 256,
       maxzoom: 19,
       attribution: 'Esri, Maxar, Earthstar Geographics',
@@ -707,6 +752,7 @@ function initMap(lat, lon) {
     void ensureGoogleTileSession().then((session) => { if (session && getPreferredMapBase() === 'google' && S.baseMap !== 'google') setBaseMap('google'); });
   }
   maplibregl.addProtocol(OFFLINE_PROTOCOL, loadOfflineTile);
+  maplibregl.addProtocol(SATELLITE_PROTOCOL, loadSatelliteTile);
   S.map = new maplibregl.Map({
     container,
     style,
@@ -725,9 +771,15 @@ function initMap(lat, lon) {
     pitchWithRotate: false,
   });
   S.map.touchZoomRotate.enableRotation();
+  // Kitaplık, harita "duruyor" sanırsa uydu/karo görüntüsünü tam piksele yuvarlar. Takip kamerası her karede jumpTo ile
+  // sürüldüğünden hep duruyor sayılıyordu: görüntü, yuvarlanmayan yol ve rotaya göre titriyordu.
+  S.userMoving = S.map.isMoving.bind(S.map);
+  S.map.isMoving = () => S.cameraDriven || S.userMoving();
 
   S.carEl = carElement();
-  S.carMarker = new maplibregl.Marker({ element: S.carEl, rotationAlignment: 'map', pitchAlignment: 'map' }).setLngLat([lon, lat]).addTo(S.map);
+  S.carMarker = new maplibregl.Marker({ subpixelPositioning: true, element: S.carEl, rotationAlignment: 'viewport', pitchAlignment: 'viewport' }).setLngLat([lon, lat]).addTo(S.map);
+  drawCar(true);
+  S.map.on('move', () => drawCar());
   S.carPos = { lat, lon };
 
   const hideLoading = () => el('ndv-loading')?.classList.add('hidden');
@@ -952,7 +1004,7 @@ function renderFuelMarkers() {
       ? `<div class="ndv-fuel-price"${eff.manual ? ' style="border-color:#16a34a"' : ''}>${eff.manual ? '✎ ' : eff.approx ? '≈' : ''}${price?.benzin ? fmtPrice(price.benzin) : '–'}${lpg ? `<span>LPG ${fmtPrice(lpg)}</span>` : ''}</div>` : '';
     node.innerHTML = `${label}<div style="position:absolute;left:0;top:0">${brandMarkerMarkup(brand)}</div>`;
     node.onclick = (e) => { e.stopPropagation(); S.markerTapAt = Date.now(); showFuelCard(st, price, brand); };
-    S.fuelMarkers.push(new maplibregl.Marker({ element: node, anchor: 'bottom' }).setLngLat([st.lon, st.lat]).addTo(S.map));
+    S.fuelMarkers.push(new maplibregl.Marker({ subpixelPositioning: true, element: node, anchor: 'bottom' }).setLngLat([st.lon, st.lat]).addTo(S.map));
   });
   // Uzaklaşınca fiyat etiketleri üst üste binip okunmaz olur: yakınlaşınca gösterilir.
   if (!S.fuelZoomBound) {
@@ -1124,7 +1176,7 @@ async function dropPin(lat, lon, knownName = '') {
   const node = document.createElement('div');
   node.textContent = '📍';
   node.style.cssText = 'font-size:30px;line-height:30px;filter:drop-shadow(0 2px 3px #0008)';
-  S.pinMarker = new maplibregl.Marker({ element: node, anchor: 'bottom' }).setLngLat([lon, lat]).addTo(S.map);
+  S.pinMarker = new maplibregl.Marker({ subpixelPositioning: true, element: node, anchor: 'bottom' }).setLngLat([lon, lat]).addTo(S.map);
   const card = el('ndv-pin-card');
   if (!card) return;
   const seq = (S.pinSeq = (S.pinSeq || 0) + 1);
@@ -1164,13 +1216,15 @@ async function dropPin(lat, lon, knownName = '') {
 
 /* --------------------------------------------------- araç ve kamera animasyonu */
 
+/** Hız → yakınlık. Aralar doğrusal: basamaklı olunca hız sınırda oynadıkça harita yaklaşıp uzaklaşıyordu. */
+const ZOOM_BY_SPEED = [[10, 17.6], [30, 17.2], [55, 16.6], [85, 15.9], [115, 15.1], [135, 14.9]];
+
 function targetZoom(speedKmh, distToTurnM) {
-  let zoom;
-  if (speedKmh < 15) zoom = 17.6;
-  else if (speedKmh < 40) zoom = 17.1;
-  else if (speedKmh < 70) zoom = 16.3;
-  else if (speedKmh < 100) zoom = 15.5;
-  else zoom = 14.9;
+  let zoom = ZOOM_BY_SPEED[0][1];
+  for (let i = 1; i < ZOOM_BY_SPEED.length; i += 1) {
+    const [[s0, z0], [s1, z1]] = [ZOOM_BY_SPEED[i - 1], ZOOM_BY_SPEED[i]];
+    zoom += (z1 - z0) * Math.min(1, Math.max(0, (speedKmh - s0) / (s1 - s0)));
+  }
   if (S.mini) zoom -= 0.9; // küçük pencerede yolun ilerisi de görünsün
   if (S.navActive && distToTurnM !== null && distToTurnM < 250) zoom += 0.8;
   return zoom;
@@ -1178,7 +1232,7 @@ function targetZoom(speedKmh, distToTurnM) {
 
 /** Kamerayı hemen konuma çek (takip yeniden açıldı / rota başladı): sonraki karede uygulanır. */
 function moveCamera() {
-  S.camLast = 0;
+  S.camLast = null;
   S.camZoom = null;
   S.camPitch = null;
 }
@@ -1215,65 +1269,94 @@ function registerFix(pos) {
   if (!S.engineRaf) S.engineRaf = requestAnimationFrame(engineFrame);
 }
 
+/** Yeni konum gelince tahminle arasındaki fark bu sürede (sn) eritilir. */
+const CORRECTION_S = 1;
+
 /**
- * Tek çizim döngüsü: araç, konumlar ARASINDA hız ve yöne göre ileri tahmin edilerek her karede
- * kayar (rotadaysa rota boyunca); kamera aynı karede jumpTo ile aynı hızda izler. Eskiden her
- * konumda yeni easeTo başlatılıyordu - 1-5 sn'de bir adım atıp takılıyordu.
+ * Tek çizim döngüsü: araç, konumlar ARASINDA hız ve yöne göre ileri tahmin edilerek her karede kayar (rotadaysa rota
+ * boyunca). Yeni konum tahminden saparsa fark bir anda değil, akarken eritilir; araç saniyede bir öne arkaya sıçramaz.
+ * Kamera, araç ve tabelalar AYNI karede çizilir.
  */
 function engineFrame(now) {
   S.engineRaf = requestAnimationFrame(engineFrame);
   const map = S.map;
   const f = S.fix;
   const container = el('ndv-map');
-  if (!map || !f || !S.carPos || !container || container.offsetParent === null) { S.engineLast = now; return; }
+  if (!map || !f || !S.carPos || !container || container.offsetParent === null) { S.engineLast = now; S.cameraDriven = false; return; }
+  if (now - S.engineLast < 12) return; // 90/120 Hz ekranda gereksiz çizim yapılmaz
   const dt = Math.min(0.25, Math.max(0.001, (now - (S.engineLast || now)) / 1000));
   S.engineLast = now;
 
-  // 1) Hedef konum: son konum + hız x geçen süre (en fazla 2,5 sn tahmin).
-  const age = Math.min(3.5, Math.max(0, (Date.now() - f.at) / 1000));
-  const adv = f.speedMs * age;
+  // 1) Tahmin: son konum + hız x geçen süre.
+  const adv = f.speedMs * Math.min(3.5, Math.max(0, (Date.now() - f.at) / 1000));
   let tLat;
   let tLon;
-  if (f.snapped) {
+  let heading = S.heading;
+  if (f.snapped && S.coords.length > 1) {
     const p = pointAlongRoute(f.along + adv);
     tLat = p.lat;
     tLon = p.lon;
+    // Yön de her karede rotadan okunur: virajda saniyede bir değil, sürekli döner.
+    if (f.speedMs > 0.3) heading = routeHeading(f.along + adv, f.speedMs) ?? heading;
   } else {
     const rad = (S.heading * Math.PI) / 180;
     tLat = f.lat + (adv * Math.cos(rad)) / 110540;
     tLon = f.lon + (adv * Math.sin(rad)) / (111320 * Math.cos((f.lat * Math.PI) / 180));
   }
-  const gap = haversineM(S.carPos.lat, S.carPos.lon, tLat, tLon);
-  const k = gap > 120 ? 1 : 1 - Math.exp(-dt / 0.16);
-  S.carPos = { lat: S.carPos.lat + (tLat - S.carPos.lat) * k, lon: S.carPos.lon + (tLon - S.carPos.lon) * k };
+  if (S.offsetFix !== f) {
+    S.offsetFix = f;
+    const far = dt > 0.2 || haversineM(S.carPos.lat, S.carPos.lon, tLat, tLon) > 120;
+    // Fark, aracın eski hızıyla bu karede varacağı yere göre alınır; yoksa araç her konumda bir kare duraklardı.
+    S.offset = far ? [0, 0] : [S.carPos.lat + S.carVel[0] * dt - tLat, S.carPos.lon + S.carVel[1] * dt - tLon];
+  } else {
+    const keep = Math.exp(-dt / CORRECTION_S);
+    S.offset = [S.offset[0] * keep, S.offset[1] * keep];
+  }
+  const was = S.carPos;
+  S.carPos = { lat: tLat + S.offset[0], lon: tLon + S.offset[1] };
+  S.carVel = [(S.carPos.lat - was.lat) / dt, (S.carPos.lon - was.lon) / dt];
 
   // 2) Yön yumuşatma (en kısa yoldan dön).
-  S.viewHeading = (S.viewHeading + shortestDelta(S.viewHeading, S.heading) * (1 - Math.exp(-dt / 0.28)) + 360) % 360;
+  S.viewHeading = (S.viewHeading + shortestDelta(S.viewHeading, heading) * (1 - Math.exp(-dt / 0.35)) + 360) % 360;
 
-  S.carMarker?.setLngLat([S.carPos.lon, S.carPos.lat]);
-  S.carMarker?.setRotation(S.viewHeading);
-
-  // 3) Kamera: takip açıksa ~40 fps jumpTo.
-  if (!S.follow || !S.ready || now - S.camLast < 24) return;
-  if (S.touchHold || map.isMoving()) return; // kullanıcı parmakla hareket ettiriyorsa kamerayı ellemez
-  S.camLast = now;
+  // 3) Takip kapalıysa ya da kullanıcı haritayı elle oynatıyorsa yalnızca araç ilerler.
+  if (!S.follow || !S.ready || S.touchHold || S.userMoving()) {
+    S.cameraDriven = false;
+    S.carMarker?.setLngLat([S.carPos.lon, S.carPos.lat]);
+    drawCar();
+    return;
+  }
   const speed = (S.lastPos?.speedKmh) || 0;
   const distToTurn = S.navActive && S.lastPos ? distanceToNextStep(S.lastPos) : null;
-  const wantZoom = targetZoom(speed, distToTurn);
   const wantPitch = S.navActive || speed > 8 ? 55 : 45; // durağan takipte de eğik: 3D binalar görünür
   if (S.camZoom === null) S.camZoom = map.getZoom();
   if (S.camPitch === null) S.camPitch = map.getPitch();
-  S.camZoom += (wantZoom - S.camZoom) * (1 - Math.exp(-dt / 0.9));
+  S.camZoom += (targetZoom(speed, distToTurn) - S.camZoom) * (1 - Math.exp(-dt / 1.4));
   S.camPitch += (wantPitch - S.camPitch) * (1 - Math.exp(-dt / 0.7));
   const height = container.clientHeight || 600;
-  const topRatio = window.matchMedia('(orientation: landscape)').matches ? 0.28 : 0.42;
+  const top = Math.round(height * (window.matchMedia('(orientation: landscape)').matches ? 0.28 : 0.42));
+
+  // Dururken aynı görüntü yeniden çizilmez (pil).
+  const cam = [S.carPos.lat * 1e6, S.carPos.lon * 1e6, S.viewHeading * 50, S.camZoom * 1000, S.camPitch * 50, top, height, container.clientWidth];
+  if (S.camLast && cam.every((v, i) => Math.abs(v - S.camLast[i]) < 0.5)) { S.cameraDriven = false; return; }
+  S.camLast = cam;
+  S.cameraDriven = true;
+  S.carMarker?.setLngLat([S.carPos.lon, S.carPos.lat]);
   map.jumpTo({
     center: [S.carPos.lon, S.carPos.lat],
     bearing: S.viewHeading,
     zoom: S.camZoom,
     pitch: S.camPitch,
-    padding: { top: Math.round(height * topRatio), bottom: 0, left: 0, right: 0 },
+    padding: { top, bottom: 0, left: 0, right: 0 },
   });
+  map.redraw(); // işaretçiler hemen, harita bir sonraki karede çiziliyordu: tabelalar yoldan ayrı oynuyordu
+}
+
+/** Rotada verilen noktadaki gidiş yönü; hıza göre biraz ileriye bakar. */
+function routeHeading(along, speedMs) {
+  const here = pointAlongRoute(along);
+  const ahead = pointAlongRoute(along + Math.max(12, Math.min(40, speedMs * 1.2)));
+  return here && ahead && (here.lat !== ahead.lat || here.lon !== ahead.lon) ? bearingDeg(here.lat, here.lon, ahead.lat, ahead.lon) : null;
 }
 
 /* --------------------------------------------------- yön (heading) */
@@ -1282,11 +1365,9 @@ function updateHeading(pos) {
   const speed = pos.speedKmh || 0;
   // Rotada (yapışık) giderken yön ROTANIN gidiş yönüdür: viraj girişini önceden gösterir, GPS gürültüsünden etkilenmez.
   if (S.navActive && S.snap && S.snap.dist <= SNAP_METERS && S.coords.length > 1 && speed > 1) {
-    const look = Math.max(12, Math.min(40, speed / 3.6 * 1.2));
-    const here = pointAlongRoute(S.snap.along);
-    const ahead = pointAlongRoute(S.snap.along + look);
-    if (here && ahead && (here.lat !== ahead.lat || here.lon !== ahead.lon)) {
-      S.heading = bearingDeg(here.lat, here.lon, ahead.lat, ahead.lon);
+    const heading = routeHeading(S.snap.along, speed / 3.6);
+    if (heading !== null) {
+      S.heading = heading;
       S.headingKnown = true;
       S.prevFix = pos;
       return;
@@ -1403,7 +1484,7 @@ function drawSigns() {
     const node = document.createElement('div');
     node.className = 'ndv-sign';
     node.textContent = String(sign.limit);
-    const marker = new maplibregl.Marker({ element: node, rotationAlignment: 'viewport', pitchAlignment: 'viewport' }).setLngLat([sign.lon, sign.lat]).addTo(S.map);
+    const marker = new maplibregl.Marker({ subpixelPositioning: true, element: node, rotationAlignment: 'viewport', pitchAlignment: 'viewport' }).setLngLat([sign.lon, sign.lat]).addTo(S.map);
     S.signMarkers.set(key, marker);
   }
   for (const [key, marker] of S.signMarkers) {
@@ -1451,7 +1532,7 @@ function drawCameras(cameras) {
     const node = document.createElement('div');
     node.className = 'ndv-cam';
     node.textContent = '◉';
-    return new maplibregl.Marker({ element: node, rotationAlignment: 'viewport', pitchAlignment: 'viewport' }).setLngLat([c.lon, c.lat]).addTo(S.map);
+    return new maplibregl.Marker({ subpixelPositioning: true, element: node, rotationAlignment: 'viewport', pitchAlignment: 'viewport' }).setLngLat([c.lon, c.lat]).addTo(S.map);
   });
 }
 
@@ -1588,11 +1669,15 @@ function renderLanes() {
 
 function renderGuidance(pos) {
   renderLanes();
-  const remainingM = Math.max(0, S.total - (S.cum[S.progress] ?? 0));
+  const along = S.snap && S.snap.dist <= 60 ? S.snap.along : S.cum[S.progress] ?? 0;
+  const remainingM = Math.max(0, S.total - along);
   const remainingMin = (S.route.durationMinutes || 0) * (remainingM / S.total);
   setText('ndv-stat-dist', (remainingM / 1000).toFixed(remainingM < 10000 ? 1 : 0));
   setText('ndv-stat-eta', formatEta(remainingMin));
-  setNavigationText(`${formatDistKm(remainingM / 1000)} kaldı · varış ${formatEta(remainingMin)}`);
+  setText('ndv-trip-time', formatRemaining(remainingMin));
+  setText('ndv-trip-dist', formatDistKm(remainingM / 1000));
+  setText('ndv-trip-eta', formatEta(remainingMin));
+  setNavigationText(`${formatRemaining(remainingMin)} · ${formatDistKm(remainingM / 1000)} kaldı · varış ${formatEta(remainingMin)}`);
 
   const step = S.steps[S.stepIndex];
   if (!step) return;
@@ -1749,7 +1834,7 @@ async function routeTo(dest, { optimize = false } = {}) {
     const flag = document.createElement('div');
     flag.className = 'ndv-dest';
     flag.textContent = '📍';
-    S.destMarker = new maplibregl.Marker({ element: flag, anchor: 'bottom' }).setLngLat([dest.lon, dest.lat]).addTo(S.map);
+    S.destMarker = new maplibregl.Marker({ subpixelPositioning: true, element: flag, anchor: 'bottom' }).setLngLat([dest.lon, dest.lat]).addTo(S.map);
     renderAlternatives();
     show('ndv-summary', 'flex');
     show('ndv-action-row', 'flex');
@@ -1786,7 +1871,7 @@ function applyRouteChoice(index) {
   });
   setText('ndv-sum-label', `${S.dest?.label ?? ''}${S.stops.length ? ` (+${S.stops.length} durak)` : ''}`);
   setText('ndv-sum-dist', formatDistKm(best.distanceKm));
-  setText('ndv-sum-dur', `${Math.max(1, Math.round(best.durationMinutes))} dk${best.trafficDelayMin >= 2 ? ` · trafik +${Math.round(best.trafficDelayMin)} dk` : ''} · ${best.source === 'google' ? 'Google' : best.source === 'tomtom' ? 'TomTom' : 'OSM'}`);
+  setText('ndv-sum-dur', `${formatRemaining(best.durationMinutes)}${best.trafficDelayMin >= 2 ? ` · trafik +${Math.round(best.trafficDelayMin)} dk` : ''} · ${best.source === 'google' ? 'Google' : best.source === 'tomtom' ? 'TomTom' : 'OSM'}`);
   setText('ndv-stat-dist', best.distanceKm.toFixed(best.distanceKm < 10 ? 1 : 0));
   setText('ndv-stat-eta', formatEta(best.durationMinutes));
   renderAlternatives();
@@ -1917,6 +2002,7 @@ function startNavigation() {
   S.map?.getSource('alt-routes')?.setData({ type: 'FeatureCollection', features: [] });
   renderAlternatives();
   show('ndv-turn-card', 'flex');
+  el('ndv-trip')?.classList.add('on');
   enterFullscreen();
   setFollow(true);
   msg('Navigasyon başladı. İyi yolculuklar!');
@@ -1932,6 +2018,7 @@ function finishNavigation(arrived = true) {
   void setNavigationActive(false);
   hideFaster(false);
   show('ndv-turn-card', 'none');
+  el('ndv-trip')?.classList.remove('on');
   exitFullscreen();
   placeNavigation();
   keepAwake(false);
@@ -1968,6 +2055,7 @@ function cancelRoute() {
   show('ndv-action-row', 'none');
   el('ndv-root')?.classList.remove('ndv-route-ready');
   show('ndv-turn-card', 'none');
+  el('ndv-trip')?.classList.remove('on');
   setText('ndv-stat-dist', '--');
   setText('ndv-stat-eta', '--');
   exitFullscreen();
@@ -2300,7 +2388,7 @@ function refreshFavorites() {
     node.textContent = f.id === 'home' ? '⌂' : f.id === 'work' ? '▣' : '★';
     node.title = f.label;
     node.onclick = (e) => { e.stopPropagation(); S.markerTapAt = Date.now(); showFavEditor(f); };
-    S.favMarkers.push(new maplibregl.Marker({ element: node, anchor: 'center' }).setLngLat([f.lon ?? f.lng, f.lat]).addTo(S.map));
+    S.favMarkers.push(new maplibregl.Marker({ subpixelPositioning: true, element: node, anchor: 'center' }).setLngLat([f.lon ?? f.lng, f.lat]).addTo(S.map));
   });
 }
 
@@ -2393,7 +2481,7 @@ function bindEvents() {
   el('ndv-offline-btn')?.addEventListener('click', () => { if (S.map) openOfflineRegionPanel(S.map); });
   // Gezinirken tam ekran; navigasyon kendi tam ekranını yönetir.
   onNavFullscreenChange((on) => { if (S.navActive) return; if (on) enterFullscreen(); else exitFullscreen(); });
-  onVehicleMarkerShapeChange(() => drawCar());
+  onVehicleMarkerChange(() => drawCar(true));
   el('ndv-google-btn')?.addEventListener('click', async () => {
     if (!S.dest) return;
     const ok = await openGoogleMapsNavigation(S.dest.lat, S.dest.lon);

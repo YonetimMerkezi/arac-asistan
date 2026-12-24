@@ -204,3 +204,12 @@ details + .sda-set-row { border-top: 1px solid var(--sda-hairline); }
   .sda-set-sec { margin-bottom: 8px; break-inside: avoid; }
   .sda-set-row { padding: 8px 12px; min-height: 44px; }
 }
+
+/* Haritadaki araç: şekil ve renk seçimi */
+.sda-car-shapes { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 8px; }
+.sda-car-shapes button { min-width: 0; padding: 4px 2px 7px; border: 2px solid transparent; border-radius: 14px; background: var(--sda-bg-elevated-hover); color: var(--sda-text-primary); font: 600 0.74rem var(--sda-font-body); }
+.sda-car-shapes canvas { display: block; width: 100%; aspect-ratio: 4 / 3; }
+.sda-car-shapes button[aria-pressed='true'] { border-color: var(--sda-accent); }
+.sda-car-colors { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.sda-car-colors button { width: 36px; height: 36px; padding: 0; border: 3px solid var(--sda-bg-surface); border-radius: 50%; background: var(--c); box-shadow: 0 0 0 1px var(--sda-hairline); }
+.sda-car-colors button[aria-pressed='true'] { box-shadow: 0 0 0 3px var(--sda-accent); }
