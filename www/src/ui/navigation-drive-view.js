@@ -116,6 +116,7 @@ const S = {
   engineLast: 0,
   camLast: null,
   carVel: [0, 0],
+  satHidden: new Set(),
   offset: [0, 0],
   camZoom: null,
   camPitch: null,
@@ -435,7 +436,7 @@ function injectCss() {
 #ndv-google-btn{padding:12px;border:0;border-radius:13px;background:#1a73e8;color:#fff;font-size:13px;font-weight:800}
 #ndv-cancel-btn{padding:12px 14px;border:0;border-radius:13px;background:#ff5a5f22;color:#ff5a5f;font-weight:800}
 #ndv-msg{margin:0;text-align:center;font-size:10px;color:#8992a3}
-.ndv-car{width:112px;height:112px;pointer-events:none;will-change:transform;z-index:3}
+.ndv-car{width:168px;height:168px;pointer-events:none;will-change:transform;z-index:3}
 .ndv-sign{width:30px;height:30px;border-radius:50%;background:#fff;border:3.5px solid #e02020;color:#111;display:flex;align-items:center;justify-content:center;font:900 12px/1 system-ui,sans-serif;box-shadow:0 1px 4px #0006}
 .ndv-dest{font-size:30px;line-height:1;filter:drop-shadow(0 2px 3px rgba(0,0,0,.5))}
 .ndv-cam{width:22px;height:22px;border-radius:6px;background:#dc2626;color:#fff;display:flex;align-items:center;justify-content:center;font:900 12px/1 system-ui;border:2px solid #fff}
@@ -451,6 +452,7 @@ function injectCss() {
 #ndv-trip b{display:block;font-size:20px;line-height:1.15;font-weight:800}
 #ndv-trip small{font-size:12px;color:#aab3c2}
 #ndv-mini #ndv-trip{display:none!important}
+#ndv-mini .ndv-car{width:112px;height:112px}
 #ndv-root.ndv-fullscreen #ndv-top-info{top:max(10px,env(safe-area-inset-top))}
 #ndv-root.ndv-fullscreen #ndv-turn-card{top:calc(max(10px,env(safe-area-inset-top)) + 76px);right:62px}
 #ndv-root.ndv-fullscreen #ndv-fullscreen-exit{top:max(10px,env(safe-area-inset-top))}
@@ -537,7 +539,7 @@ function injectCss() {
 
 /* ------------------------------------------------------------------ harita */
 
-const CAR_SIZE = 112;
+const CAR_SIZE = 168;
 
 /** Aracı haritanın o anki eğimi ve aracın ekrandaki yönüyle çizer; açı değişmedikçe yeniden çizilmez. */
 function drawCar(force = false) {
@@ -659,17 +661,28 @@ function applyMapType() {
     const before = firstSymbol?.id ?? (map.getLayer('alt-routes-line') ? 'alt-routes-line' : undefined);
     map.addLayer({ id: 'sat-layer', type: 'raster', source: 'sat' }, before);
   }
-  if (S.satellite && !map.getSource('sat-roads')) {
-    // Hibrit: uydunun üstüne yol çizgileri (Esri referans karoları); etiketlerin altında, trafiğin ve rotanın altında kalır.
-    map.addSource('sat-roads', { type: 'raster', tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}'], tileSize: 256, maxzoom: 19 });
-    const firstSym = map.getStyle().layers.find((l) => l.type === 'symbol');
-    map.addLayer({ id: 'sat-roads-layer', type: 'raster', source: 'sat-roads', paint: { 'raster-opacity': 0.95 } }, firstSym?.id ?? (map.getLayer('alt-routes-line') ? 'alt-routes-line' : undefined));
-  }
-  if (map.getLayer('sat-roads-layer')) map.setLayoutProperty('sat-roads-layer', 'visibility', S.satellite ? 'visible' : 'none');
   ensureBuildings3d(map);
+  hideDrawnRoads(map);
   applyTraffic();
   if (map.getLayer('sat-layer')) map.setLayoutProperty('sat-layer', 'visibility', S.satellite ? 'visible' : 'none');
   el('ndv-sat-btn')?.classList.toggle('active', S.satellite);
+}
+
+const OWN_LAYERS = ['sat-layer', 'alt-routes-line', 'route-casing', 'route-line', 'route-traffic-line', 'traffic-flow-layer'];
+
+/**
+ * Uyduda harita stilinin çizdiği yol, alan ve binalar gizlenir: gerçek yol zaten görüntüde vardır, çizilen yol ise başka
+ * kaynaktan geldiğinden kırsalda görüntüden ve rotadan onlarca metre ayrı düşebiliyordu. Yer ve yol adları kalır.
+ */
+function hideDrawnRoads(map) {
+  if (!map.getLayer('sat-layer')) return;
+  const layers = map.getStyle().layers;
+  const above = layers.slice(layers.findIndex((l) => l.id === 'sat-layer') + 1);
+  for (const { id, type, layout } of above) {
+    if (type === 'symbol' || OWN_LAYERS.includes(id)) continue;
+    if (S.satellite && layout?.visibility !== 'none') { map.setLayoutProperty(id, 'visibility', 'none'); S.satHidden.add(id); }
+    if (!S.satellite && S.satHidden.has(id)) { map.setLayoutProperty(id, 'visibility', 'visible'); S.satHidden.delete(id); }
+  }
 }
 
 /** 3D binalar: stilde yoksa/gizliyse OpenMapTiles 'building' katmanından kendi extrusion katmanımızı ekler. */
@@ -784,7 +797,7 @@ function initMap(lat, lon) {
 
   const hideLoading = () => el('ndv-loading')?.classList.add('hidden');
   S.map.on('load', () => { S.ready = true; addRouteLayers(); applyMapType(); hideLoading(); refreshFavorites(); });
-  S.map.on('style.load', () => { S.poiFilters = null; hideEditedFuelIcons(); addRouteLayers(); applyMapType(); restoreOverlays(); });
+  S.map.on('style.load', () => { S.poiFilters = null; S.satHidden.clear(); hideEditedFuelIcons(); addRouteLayers(); applyMapType(); restoreOverlays(); });
   S.map.on('error', (event) => {
     const status = event?.error?.status;
     if (event?.sourceId === 'gmap') { onGoogleTileError(status); return; }
@@ -1217,7 +1230,7 @@ async function dropPin(lat, lon, knownName = '') {
 /* --------------------------------------------------- araç ve kamera animasyonu */
 
 /** Hız → yakınlık. Aralar doğrusal: basamaklı olunca hız sınırda oynadıkça harita yaklaşıp uzaklaşıyordu. */
-const ZOOM_BY_SPEED = [[10, 17.6], [30, 17.2], [55, 16.6], [85, 15.9], [115, 15.1], [135, 14.9]];
+const ZOOM_BY_SPEED = [[10, 18.3], [30, 18], [55, 17.6], [85, 17.1], [115, 16.6], [135, 16.3]];
 
 function targetZoom(speedKmh, distToTurnM) {
   let zoom = ZOOM_BY_SPEED[0][1];
@@ -1226,7 +1239,7 @@ function targetZoom(speedKmh, distToTurnM) {
     zoom += (z1 - z0) * Math.min(1, Math.max(0, (speedKmh - s0) / (s1 - s0)));
   }
   if (S.mini) zoom -= 0.9; // küçük pencerede yolun ilerisi de görünsün
-  if (S.navActive && distToTurnM !== null && distToTurnM < 250) zoom += 0.8;
+  if (S.navActive && distToTurnM !== null && distToTurnM < 250) zoom += 0.4;
   return zoom;
 }
 
@@ -1328,7 +1341,7 @@ function engineFrame(now) {
   }
   const speed = (S.lastPos?.speedKmh) || 0;
   const distToTurn = S.navActive && S.lastPos ? distanceToNextStep(S.lastPos) : null;
-  const wantPitch = S.navActive || speed > 8 ? 55 : 45; // durağan takipte de eğik: 3D binalar görünür
+  const wantPitch = S.navActive || speed > 8 ? 63 : 50; // durağan takipte de eğik: 3D binalar görünür
   if (S.camZoom === null) S.camZoom = map.getZoom();
   if (S.camPitch === null) S.camPitch = map.getPitch();
   S.camZoom += (targetZoom(speed, distToTurn) - S.camZoom) * (1 - Math.exp(-dt / 1.4));

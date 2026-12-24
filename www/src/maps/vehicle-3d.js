@@ -221,7 +221,7 @@ void main() {
   if (M > 3.5 && M < 4.5) {
     float d = box(P.xy, size.xy * 0.5, 0.45);
     float shadow = 0.62 * (1.0 - smoothstep(-0.5, 0.6, d));
-    float halo = 0.14 * (1.0 - smoothstep(3.05, 3.3, length(P.xy)));
+    float halo = 0.1 * (1.0 - smoothstep(2.75, 3.0, length(P.xy)));
     float a = shadow + halo * (1.0 - shadow);
     gl_FragColor = vec4(vec3(0.24, 0.58, 1.0) * halo * (1.0 - shadow), a);
     return;
