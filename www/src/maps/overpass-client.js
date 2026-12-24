@@ -223,10 +223,10 @@ function mergeElements(...groups) {
  * @param {{strict?: boolean}} [options] - strict: hiçbir sunucu tam yanıt vermezse boş liste yerine HATA verilir
  *   (sonucu saklayan çağıranlar "veri yok" ile "alınamadı"yı ayırabilsin).
  */
-export async function runOverpassQuery(query, { strict = false } = {}) {
+export async function runOverpassQuery(query, { strict = false, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
   for (const endpoint of OVERPASS_ENDPOINTS) {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetch(endpoint, {
         method: 'POST',
@@ -262,10 +262,6 @@ export async function runOverpassQuery(query, { strict = false } = {}) {
  */
 export function buildRadiusNodeQuery(lat, lon, radiusMeters, tagFilter) {
   return `[out:json][timeout:12];nwr[${tagFilter}](around:${radiusMeters},${lat},${lon});out center tags;`;
-}
-
-export function buildBboxNodeQuery(bbox, tagFilter) {
-  return `[out:json][timeout:25];nwr[${tagFilter}](${bbox.south},${bbox.west},${bbox.north},${bbox.east});out center tags;`;
 }
 
 export function buildNearestRoadQuery(lat, lon, radiusMeters) {

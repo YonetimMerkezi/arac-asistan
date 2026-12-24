@@ -47,7 +47,7 @@ export function lonLatToTile(lat, lon, z) {
 /** MapLibre için karo protokolünün adı: "cevrimdisi://z/x/y". */
 export const OFFLINE_PROTOCOL = 'cevrimdisi';
 
-/** MapLibre protokolü: karo telefona indirildiyse oradan, değilse ağdan. */
+/** Resim karo: telefona indirildiyse oradan, değilse ağdan. */
 export async function loadOfflineTile(request, abortController) {
   const [z, x, y] = request.url.replace(`${OFFLINE_PROTOCOL}://`, '').split('/').map(Number);
   const blob = await getTileBlob(z, x, y);

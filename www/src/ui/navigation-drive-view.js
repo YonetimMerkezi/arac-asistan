@@ -36,7 +36,9 @@ import { loadRouteTraffic, sliceRoute, TRAFFIC_COLORS } from '../maps/route-traf
 import { getVehicleMarker, onVehicleMarkerChange } from '../core/vehicle-marker-preference.js';
 import { drawVehicle } from '../maps/vehicle-3d.js';
 import { setNavFullscreen, onNavFullscreenChange } from '../core/nav-fullscreen-state.js';
-import { OFFLINE_PROTOCOL, loadOfflineTile } from '../maps/osm-tiles.js';
+import { OFFLINE_PROTOCOL } from '../maps/osm-tiles.js';
+import { OFFLINE_STYLE_URL, RASTER_STYLE, STYLE_URL, loadOffline } from '../maps/offline-vector-map.js';
+import { isDownloadedAt, listRegions } from '../maps/offline-region-store.js';
 import { openOfflineRegionPanel } from './offline-region-panel.js';
 import { onPosition, getLastPosition, getStoredPosition, ensureGpsTracking } from '../core/gps-tracker.js';
 import { preloadLimitsAround, findLimitAt, routeLimitAt, limitsAlongRoute, defaultLimitForRoadClass } from '../maps/speed-limit-service.js';
@@ -57,8 +59,6 @@ import { logInfo, logWarn } from '../core/logger.js';
 
 /* ------------------------------------------------------------------ sabitler */
 
-const STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
-
 /** TomTom vektör stili (anahtar varsa). */
 const tomtomStyleUrl = () => `https://api.tomtom.com/style/1/style/22.2.1-9?key=${getTomTomKey()}&map=2/basic_street-light&poi=2/poi_light`;
 /**
@@ -76,11 +76,6 @@ function styleForBase(base) {
   if (base === 'tomtom') return tomtomStyleUrl();
   return STYLE_URL;
 }
-const RASTER_STYLE = {
-  version: 8,
-  sources: { osm: { type: 'raster', tiles: [`${OFFLINE_PROTOCOL}://{z}/{x}/{y}`], tileSize: 256, maxzoom: 19, attribution: '© OpenStreetMap' } },
-  layers: [{ id: 'osm', type: 'raster', source: 'osm' }],
-};
 /** TomTom vektör stili açılamazsa önce TomTom karo haritası denenir (güncel yollar korunur), o da olmazsa OSM. */
 const tomtomRasterStyle = () => ({
   version: 8,
@@ -117,6 +112,7 @@ const S = {
   camLast: null,
   carVel: [0, 0],
   satHidden: new Set(),
+  offlineMap: false,
   offset: [0, 0],
   camZoom: null,
   camPitch: null,
@@ -657,7 +653,8 @@ async function loadSatelliteTile({ url }, abortController) {
 function applyMapType() {
   const map = S.map;
   if (!map || !S.ready) return;
-  if (S.satellite && !map.getSource('sat')) {
+  const satellite = S.satellite && !S.offlineMap; // uydu görüntüsü telefona inmez
+  if (satellite && !map.getSource('sat')) {
     map.addSource('sat', {
       type: 'raster',
       tiles: [`${SATELLITE_PROTOCOL}://{z}/{y}/{x}`],
@@ -670,9 +667,9 @@ function applyMapType() {
     map.addLayer({ id: 'sat-layer', type: 'raster', source: 'sat' }, before);
   }
   ensureBuildings3d(map);
-  hideDrawnRoads(map);
+  hideDrawnRoads(map, satellite);
   applyTraffic();
-  if (map.getLayer('sat-layer')) map.setLayoutProperty('sat-layer', 'visibility', S.satellite ? 'visible' : 'none');
+  if (map.getLayer('sat-layer')) map.setLayoutProperty('sat-layer', 'visibility', satellite ? 'visible' : 'none');
   el('ndv-sat-btn')?.classList.toggle('active', S.satellite);
 }
 
@@ -682,14 +679,14 @@ const OWN_LAYERS = ['sat-layer', 'alt-routes-line', 'route-casing', 'route-line'
  * Uyduda harita stilinin çizdiği yol, alan ve binalar gizlenir: gerçek yol zaten görüntüde vardır, çizilen yol ise başka
  * kaynaktan geldiğinden kırsalda görüntüden ve rotadan onlarca metre ayrı düşebiliyordu. Yer ve yol adları kalır.
  */
-function hideDrawnRoads(map) {
+function hideDrawnRoads(map, satellite) {
   if (!map.getLayer('sat-layer')) return;
   const layers = map.getStyle().layers;
   const above = layers.slice(layers.findIndex((l) => l.id === 'sat-layer') + 1);
   for (const { id, type, layout } of above) {
     if (type === 'symbol' || OWN_LAYERS.includes(id)) continue;
-    if (S.satellite && layout?.visibility !== 'none') { map.setLayoutProperty(id, 'visibility', 'none'); S.satHidden.add(id); }
-    if (!S.satellite && S.satHidden.has(id)) { map.setLayoutProperty(id, 'visibility', 'visible'); S.satHidden.delete(id); }
+    if (satellite && layout?.visibility !== 'none') { map.setLayoutProperty(id, 'visibility', 'none'); S.satHidden.add(id); }
+    if (!satellite && S.satHidden.has(id)) { map.setLayoutProperty(id, 'visibility', 'visible'); S.satHidden.delete(id); }
   }
 }
 
@@ -765,14 +762,14 @@ function initMap(lat, lon) {
   let style = styleForBase(wanted);
   S.baseMap = wanted;
   // İnternet yokken indirilmiş bölgeler beklemeden gösterilir.
-  if (!navigator.onLine) { style = RASTER_STYLE; S.baseMap = 'osm'; S.styleFailedOver = true; }
+  if (!navigator.onLine) { style = OFFLINE_STYLE_URL; S.baseMap = 'osm'; S.styleFailedOver = true; S.offlineMap = true; }
   if (!style) {
     // Google oturumu cihazda yok: harita bekletilmeden yedek kaynakla açılır, oturum gelince Google'a geçilir.
     S.baseMap = nextMapBase('google');
     style = styleForBase(S.baseMap);
     void ensureGoogleTileSession().then((session) => { if (session && getPreferredMapBase() === 'google' && S.baseMap !== 'google') setBaseMap('google'); });
   }
-  maplibregl.addProtocol(OFFLINE_PROTOCOL, loadOfflineTile);
+  maplibregl.addProtocol(OFFLINE_PROTOCOL, loadOffline);
   maplibregl.addProtocol(SATELLITE_PROTOCOL, loadSatelliteTile);
   S.map = new maplibregl.Map({
     container,
@@ -855,6 +852,7 @@ async function setBaseMap(base) {
     if (!style) { banner('Google haritası açılamadı (Google Cloud\'da Map Tiles API etkin mi?). Yedek harita kullanılıyor.', 6000); base = nextMapBase('google'); style = styleForBase(base); }
   }
   S.baseMap = base;
+  S.offlineMap = false;
   S.styleFailedOver = false;
   S.ttRasterTried = false;
   S.gmapErrors = 0;
@@ -862,6 +860,23 @@ async function setBaseMap(base) {
   S.gmapRenewed = false;
   S.map.setStyle(style, { diff: false }); // diff:false: aksi halde nesne-stil geçişlerinde style.load tetiklenmez, uydu/rota katmanları silinip geri gelmezdi
   el('ndv-base-btn')?.classList.toggle('active', base !== 'osm');
+}
+
+/** İnternet kesilince indirilmiş bölgenin haritasına geçer, gelince (10 sn sürerse) seçili kaynağa döner. */
+function watchConnection() {
+  void listRegions(); // isDownloadedAt için
+  let timer = 0;
+  window.addEventListener('offline', () => {
+    clearTimeout(timer);
+    if (!S.map || S.offlineMap || !S.carPos || !isDownloadedAt(S.carPos.lat, S.carPos.lon)) return;
+    S.offlineMap = true;
+    S.map.setStyle(OFFLINE_STYLE_URL, { diff: false });
+    banner('İnternet yok: indirilmiş harita gösteriliyor.', 4000);
+  });
+  window.addEventListener('online', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => { if (S.offlineMap && navigator.onLine) void setBaseMap(getPreferredMapBase()); }, 10000);
+  });
 }
 
 /** 🗺: kullanılabilir kaynaklar arasında sırayla geçer (Google > TomTom > OpenStreetMap); seçim hatırlanır. */
@@ -925,7 +940,8 @@ function failOverToRaster(reason) {
   S.baseMap = 'osm';
   logWarn('navigation', `Harita açılamadı (${reason}); OSM karolarına geçiliyor`);
   setText('ndv-loading-text', 'Yedek harita yükleniyor…');
-  try { S.map.setStyle(RASTER_STYLE, { diff: false }); } catch (error) { logWarn('navigation', 'Yedek stil ayarlanamadı', error); }
+  S.offlineMap = isDownloadedAt(S.carPos.lat, S.carPos.lon);
+  try { S.map.setStyle(S.offlineMap ? OFFLINE_STYLE_URL : RASTER_STYLE, { diff: false }); } catch (error) { logWarn('navigation', 'Yedek stil ayarlanamadı', error); }
   S.map.once('idle', () => { S.ready = true; addRouteLayers(); el('ndv-loading')?.classList.add('hidden'); });
   setTimeout(() => el('ndv-loading')?.classList.add('hidden'), 6000);
 }
@@ -2523,6 +2539,7 @@ export async function initNavigationDriveView() {
   const view = ensureLayout();
   if (!view) return;
   bindEvents();
+  watchConnection();
   S.favOff?.();
   S.favOff = onFavoritesChange(refreshFavorites);
   refreshFavorites();

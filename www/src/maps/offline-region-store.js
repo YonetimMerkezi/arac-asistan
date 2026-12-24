@@ -5,22 +5,17 @@
  *
  * Üç mağaza (object store) tutulur:
  *  - regions: indirilen her bölgenin meta verisi (ad, sınırlar, tarih, karo/POI sayısı).
- *  - tiles: harita karo görüntüleri (PNG blob), anahtar "z/x/y" - TÜM bölgeler
- *    arasında PAYLAŞILIR (aynı karo iki bölgede de olsa tekrar indirilmez/saklanmaz).
+ *  - tiles: harita dosyaları; vektör karo "v/z/x/y", stil/yazı/simge "a/...", eski resim karolar "z/x/y". Bölgeler
+ *    arasında PAYLAŞILIR (aynı karo iki bölgede de olsa bir kez saklanır).
  *  - pois: yakıt/hastane/otopark/servis noktaları, anahtar "kategori:osmId"
  *    (aynı nokta birden fazla bölgede görülürse regionIds listesine eklenir,
  *    tekilliği bozulmaz).
  *
- * DÜRÜSTLÜK NOTU: Bir bölge silindiğinde yalnızca o bölgenin kaydı ve
- * yalnızca-o-bölgeye-ait POI'ler silinir; paylaşılan karo (tile) önbelleği
- * TEK TEK bölge bazında temizlenmez (hangi karonun hangi bölgeye ait olduğunu
- * ayrıca indekslemek gerekirdi - karmaşıklığa değmeyecek kadar düşük kazanç,
- * karolar zaten küçük PNG'ler). "Tüm çevrimdışı veriyi temizle" ayrı bir
- * fonksiyonla (clearAllOfflineData) her şeyi siler.
+ * Bölge silinince yalnızca ona ait noktalar ve hiçbir bölgenin kullanmadığı karolar da silinir, yer açılır.
  * ---------------------------------------------------------------------------
  */
 
-import { logWarn } from '../core/logger.js';
+import { lonLatToTile } from './osm-tiles.js';
 
 const DB_NAME = 'sda-offline-regions';
 const DB_VERSION = 1;
@@ -40,7 +35,9 @@ let dbPromise = null;
  * @property {number} maxZoom
  * @property {number} downloadedAt - Unix ms.
  * @property {number} tileCount
- * @property {number} poiCount
+ * @property {number|null} poiCount - null: noktalar alınamadı.
+ * @property {number} [bytes]
+ * @property {'vector'} [format] - Yoksa eski resim karo bölgesidir.
  */
 
 /**
@@ -107,19 +104,25 @@ function promisify(request) {
 }
 
 /**
- * Bir harita karosunu (PNG blob) yerel depoya yazar. Zaten varsa üzerine yazar
- * (aynı karo iki farklı bölge indirmesinde de gelebilir - sorun değil).
- * @param {number} z
- * @param {number} x
- * @param {number} y
- * @param {Blob} blob
+ * Harita dosyalarını tek işlemde yazar. Yer kalmadıysa hata fırlatır.
+ * @param {{key: string, blob?: Blob, value?: unknown, version?: string}[]} items
  */
-export async function saveTileBlob(z, x, y, blob) {
+export async function saveItems(items) {
+  const s = await store(STORE_TILES, 'readwrite');
+  await new Promise((resolve, reject) => {
+    s.transaction.oncomplete = () => resolve();
+    s.transaction.onerror = () => reject(s.transaction.error);
+    s.transaction.onabort = () => reject(s.transaction.error);
+    items.forEach((item) => s.put(item));
+  });
+}
+
+/** @param {string} key */
+export async function getStoredItem(key) {
   try {
-    const s = await store(STORE_TILES, 'readwrite');
-    await promisify(s.put({ key: `${z}/${x}/${y}`, blob }));
-  } catch (error) {
-    logWarn('offline-region-store', 'Karo kaydedilemedi', error);
+    return await promisify((await store(STORE_TILES, 'readonly')).get(key)) ?? null;
+  } catch {
+    return null; // IndexedDB yoksa/başarısızsa "indirilmemiş" sayılır
   }
 }
 
@@ -130,13 +133,7 @@ export async function saveTileBlob(z, x, y, blob) {
  * @returns {Promise<Blob|null>}
  */
 export async function getTileBlob(z, x, y) {
-  try {
-    const s = await store(STORE_TILES, 'readonly');
-    const record = await promisify(s.get(`${z}/${x}/${y}`));
-    return record?.blob ?? null;
-  } catch {
-    return null; // IndexedDB yoksa/başarısızsa sessizce "önbellekte yok" say - çağıran ağa düşer.
-  }
+  return (await getStoredItem(`${z}/${x}/${y}`))?.blob ?? null;
 }
 
 /**
@@ -145,7 +142,14 @@ export async function getTileBlob(z, x, y) {
 export async function saveRegion(region) {
   const s = await store(STORE_REGIONS, 'readwrite');
   await promisify(s.put(region));
+  await listRegions();
 }
+
+/** @type {OfflineRegion[]} Son okunan liste. */
+let regions = [];
+
+/** Bu nokta indirilmiş (vektör) bir bölgenin içinde mi? listRegions en az bir kez çağrılmış olmalı. */
+export const isDownloadedAt = (lat, lon) => regions.some(({ format, bbox }) => format === 'vector' && lat <= bbox.north && lat >= bbox.south && lon >= bbox.west && lon <= bbox.east);
 
 /**
  * @returns {Promise<OfflineRegion[]>}
@@ -154,7 +158,8 @@ export async function listRegions() {
   try {
     const s = await store(STORE_REGIONS, 'readonly');
     const all = await promisify(s.getAll());
-    return (all ?? []).sort((a, b) => b.downloadedAt - a.downloadedAt);
+    regions = (all ?? []).sort((a, b) => b.downloadedAt - a.downloadedAt);
+    return regions;
   } catch {
     return [];
   }
@@ -200,34 +205,37 @@ export async function listCachedPoisByCategory(category) {
 }
 
 /**
- * Bir bölgeyi ve YALNIZCA o bölgeye ait POI'leri siler (paylaşılan karo
- * önbelleği dosya başı notunda açıklandığı gibi dokunulmadan kalır).
+ * Bir bölgeyi, yalnızca ona ait noktaları ve artık hiçbir bölgenin kullanmadığı harita dosyalarını siler.
  * @param {string} regionId
  */
 export async function deleteRegion(regionId) {
-  const regionStore = await store(STORE_REGIONS, 'readwrite');
-  await promisify(regionStore.delete(regionId));
+  await promisify((await store(STORE_REGIONS, 'readwrite')).delete(regionId));
 
   const poiStore = await store(STORE_POIS, 'readwrite');
-  const all = await promisify(poiStore.getAll());
-  for (const poi of (all ?? [])) {
+  for (const poi of await promisify(poiStore.getAll())) {
     if (!poi.regionIds.includes(regionId)) continue;
     const remaining = poi.regionIds.filter((id) => id !== regionId);
-    if (remaining.length === 0) {
-      await promisify(poiStore.delete(poi.uid));
-    } else {
-      await promisify(poiStore.put({ ...poi, regionIds: remaining }));
-    }
+    await promisify(remaining.length ? poiStore.put({ ...poi, regionIds: remaining }) : poiStore.delete(poi.uid));
   }
-}
 
-/**
- * Tüm çevrimdışı veriyi (bölgeler, karolar, POI'ler) siler - "Depolamayı
- * Temizle" ayarı için.
- */
-export async function clearAllOfflineData() {
-  for (const name of [STORE_REGIONS, STORE_TILES, STORE_POIS]) {
-    const s = await store(name, 'readwrite');
-    await promisify(s.clear());
-  }
+  const kept = await listRegions();
+  const isUsed = (key) => {
+    const vector = key.startsWith('v/');
+    const same = kept.filter((r) => (r.format === 'vector') === (vector || key.startsWith('a/')));
+    if (key.startsWith('a/')) return same.length > 0;
+    const [z, x, y] = (vector ? key.slice(2) : key).split('/').map(Number);
+    return same.some(({ bbox, maxZoom }) => {
+      if (z > maxZoom) return false;
+      const nw = lonLatToTile(bbox.north, bbox.west, z);
+      const se = lonLatToTile(bbox.south, bbox.east, z);
+      return x >= nw.x && x <= se.x && y >= nw.y && y <= se.y;
+    });
+  };
+  const tileStore = await store(STORE_TILES, 'readwrite');
+  const keys = await promisify(tileStore.getAllKeys());
+  await new Promise((resolve, reject) => {
+    tileStore.transaction.oncomplete = () => resolve();
+    tileStore.transaction.onerror = () => reject(tileStore.transaction.error);
+    keys.filter((key) => !isUsed(key)).forEach((key) => tileStore.delete(key));
+  });
 }

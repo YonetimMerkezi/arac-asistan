@@ -14,7 +14,7 @@
   border: 0; border-radius: 12px; padding: 11px 6px; min-height: 44px;
   background: var(--sda-bg-surface); color: var(--sda-text-muted); font: 700 0.86rem var(--sda-font-body);
 }
-.sg-tab[aria-selected='true'] { background: var(--sda-accent); color: var(--sg-on-accent); }
+.sg-tab[aria-selected='true'] { background: var(--sda-accent); color: var(--sg-on-accent, #14110a); }
 
 /* Kahraman kart */
 .sg-hero {
@@ -35,7 +35,7 @@
 .sg-card { background: var(--sda-bg-surface); border: 1px solid var(--sda-hairline); border-radius: 18px; padding: 14px; margin-bottom: 12px; }
 .sg-main {
   display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 50px; margin-bottom: 12px;
-  border: 0; border-radius: 16px; background: var(--sda-accent); color: var(--sg-on-accent); font: 700 0.98rem var(--sda-font-body);
+  border: 0; border-radius: 16px; background: var(--sda-accent); color: var(--sg-on-accent, #14110a); font: 700 0.98rem var(--sda-font-body);
 }
 .sg-soft { background: var(--sda-accent-soft); color: var(--sda-text-primary); }
 .sg-soft .sda-icon { color: var(--sda-accent); }
@@ -57,7 +57,7 @@
 .sg-field input::placeholder, .sg-inline input::placeholder { font-weight: 400; font-size: 0.88rem; color: var(--sda-text-faint); }
 .sg-pick { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; padding: 4px; border-radius: 14px; background: var(--sda-bg-elevated-hover); }
 .sg-pick button { border: 0; border-radius: 10px; min-height: 42px; background: none; color: var(--sda-text-muted); font: 700 0.9rem var(--sda-font-body); }
-.sg-pick button[aria-pressed='true'] { background: var(--sda-accent); color: var(--sg-on-accent); }
+.sg-pick button[aria-pressed='true'] { background: var(--sda-accent); color: var(--sg-on-accent, #14110a); }
 .sg-check { display: flex; align-items: center; gap: 10px; min-height: 44px; font: 600 0.92rem var(--sda-font-body); color: var(--sda-text-primary); }
 .sg-check input { width: 22px; height: 22px; accent-color: var(--sda-accent); }
 .sg-form .sg-main { margin: 0; }
@@ -118,3 +118,8 @@ main:has([data-view='navigation-drive']:not([hidden])) > .sg-update { display: n
   [data-maintenance-list] { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; align-items: start; }
   [data-maintenance-list] > .sg-list { grid-column: 1 / -1; }
 }
+
+/* Bölge indirme: görünen alanın boyutu */
+.sg-region-plan { margin: 0 0 10px; padding: 11px 13px; border-radius: 12px; background: var(--sda-accent-soft); font: 500 0.9rem/1.4 var(--sda-font-body); color: var(--sda-text-primary); }
+[data-modal-body] .sg-main:disabled { opacity: 0.45; }
+[data-modal-body] .sg-title { margin-top: 14px; }
