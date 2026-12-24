@@ -18,7 +18,7 @@ export const VEHICLE_SHAPES = [
 
 /** @type {[string, string, string][]} anahtar, ad, renk */
 export const VEHICLE_COLORS = [
-  ['red', 'Kırmızı', '#c8141e'], ['white', 'Beyaz', '#eef0f2'], ['black', 'Siyah', '#1b1d21'], ['gray', 'Gri', '#7d848d'],
+  ['red', 'Kırmızı', '#c8141e'], ['white', 'Beyaz', '#d6d9dd'], ['black', 'Siyah', '#1b1d21'], ['gray', 'Gri', '#7d848d'],
   ['blue', 'Mavi', '#1450b8'], ['green', 'Yeşil', '#146b45'], ['yellow', 'Sarı', '#f5b400'], ['orange', 'Turuncu', '#f0620f'],
 ];
 

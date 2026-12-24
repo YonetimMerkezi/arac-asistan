@@ -436,7 +436,7 @@ function injectCss() {
 #ndv-google-btn{padding:12px;border:0;border-radius:13px;background:#1a73e8;color:#fff;font-size:13px;font-weight:800}
 #ndv-cancel-btn{padding:12px 14px;border:0;border-radius:13px;background:#ff5a5f22;color:#ff5a5f;font-weight:800}
 #ndv-msg{margin:0;text-align:center;font-size:10px;color:#8992a3}
-.ndv-car{width:168px;height:168px;pointer-events:none;will-change:transform;z-index:3}
+.ndv-car{pointer-events:none;will-change:transform;z-index:3}
 .ndv-sign{width:30px;height:30px;border-radius:50%;background:#fff;border:3.5px solid #e02020;color:#111;display:flex;align-items:center;justify-content:center;font:900 12px/1 system-ui,sans-serif;box-shadow:0 1px 4px #0006}
 .ndv-dest{font-size:30px;line-height:1;filter:drop-shadow(0 2px 3px rgba(0,0,0,.5))}
 .ndv-cam{width:22px;height:22px;border-radius:6px;background:#dc2626;color:#fff;display:flex;align-items:center;justify-content:center;font:900 12px/1 system-ui;border:2px solid #fff}
@@ -452,7 +452,6 @@ function injectCss() {
 #ndv-trip b{display:block;font-size:20px;line-height:1.15;font-weight:800}
 #ndv-trip small{font-size:12px;color:#aab3c2}
 #ndv-mini #ndv-trip{display:none!important}
-#ndv-mini .ndv-car{width:112px;height:112px}
 #ndv-root.ndv-fullscreen #ndv-top-info{top:max(10px,env(safe-area-inset-top))}
 #ndv-root.ndv-fullscreen #ndv-turn-card{top:calc(max(10px,env(safe-area-inset-top)) + 76px);right:62px}
 #ndv-root.ndv-fullscreen #ndv-fullscreen-exit{top:max(10px,env(safe-area-inset-top))}
@@ -539,12 +538,21 @@ function injectCss() {
 
 /* ------------------------------------------------------------------ harita */
 
-const CAR_SIZE = 168;
+/** Göstergenin en büyük kenarı (px); araç bunun yaklaşık üçte ikisi uzunluğundadır. */
+const CAR_SIZE = 124;
+
+/** Harita uzaklaştıkça araç da küçülür (haritadan yavaş: uzakta da seçilebilsin). */
+function carSize() {
+  const size = 106 * 2 ** ((S.map.getZoom() - 17.5) * 0.35);
+  return Math.min(CAR_SIZE, Math.max(40, size)) * (S.mini ? 0.8 : 1);
+}
 
 /** Aracı haritanın o anki eğimi ve aracın ekrandaki yönüyle çizer; açı değişmedikçe yeniden çizilmez. */
 function drawCar(force = false) {
   const canvas = S.carEl;
   if (!canvas || !S.map) return;
+  const size = carSize();
+  if (Math.abs(size - (S.carSize ?? 0)) > 0.4) { S.carSize = size; canvas.style.width = canvas.style.height = `${size.toFixed(1)}px`; }
   const pitch = S.map.getPitch();
   const bearing = shortestDelta(S.map.getBearing(), S.viewHeading);
   if (!force && Math.abs(pitch - S.carPitch) < 0.3 && Math.abs(shortestDelta(S.carBearing, bearing)) < 0.3) return;
