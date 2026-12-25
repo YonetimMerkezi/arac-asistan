@@ -10,11 +10,12 @@
  * ---------------------------------------------------------------------------
  */
 
-import { logWarn } from '../core/logger.js';
+import { logInfo, logWarn } from '../core/logger.js';
 import { saveRouteCache, getCachedRoute } from './route-cache.js';
 import { hasTomTom } from './tomtom-places.js';
 import { tomtomRoutes } from './tomtom-routing.js';
 import { googleRoutes, hasGoogleRoutes } from './google-routes.js';
+import { shortenWithOsm } from './route-merge.js';
 
 /** @type {string} OSRM halka açık sunucusu (yalnızca "driving" profili). */
 const DEFAULT_OSRM_ENDPOINT = 'https://router.project-osrm.org/route/v1/driving';
@@ -103,6 +104,7 @@ export function getRouteServiceEndpoint() {
  *
  * Kaynak sırası: Google Routes (Google anahtarı varsa: Google Haritalar'ın yol ağı, yeni yollar, canlı trafik)
  * -> TomTom (anahtarı varsa: trafik, hız limiti, şerit) -> OSRM (OpenStreetMap). Biri yanıt vermezse sıradaki.
+ * Google/TomTom rotası, onlarda olmayan yeni yol ve kavşaklar için OpenStreetMap ile tamamlanır (route-merge.js).
  *
  * @param {{lat: number, lon: number}} from
  * @param {{lat: number, lon: number}} to
@@ -130,8 +132,9 @@ export async function getDrivingRoute(from, to, options = {}) {
       const routes = data?.routes ?? [];
       return routes.length ? routes.map((r) => parseRoute(r, pass)) : null;
     };
-    // Hızlı yeniden rotada OSRM da hemen başlar (öncelikli kaynak gecikirse beklenmez); normal rotada yalnızca diğerleri başarısızsa.
-    const osrmEarly = fast ? runOsrm() : null;
+    // OSRM her zaman birlikte başlar: diğer kaynaklar yanıt vermezse yedek, verirse eksik yolları tamamlamak için.
+    const osrmEarly = runOsrm();
+    osrmEarly.catch(() => {}); // kullanılmazsa hatası sessizce yutulur
 
     let parsedRoutes = null;
     if (hasGoogleRoutes()) {
@@ -149,9 +152,14 @@ export async function getDrivingRoute(from, to, options = {}) {
         if (sh && sh.distanceKm < minKm - 0.1) { sh.tag = 'En kısa'; parsedRoutes = [...parsedRoutes.slice(0, 2), sh]; }
       }
     }
-    if (!parsedRoutes?.length) parsedRoutes = await (osrmEarly ?? runOsrm());
+    if (!parsedRoutes?.length) parsedRoutes = await osrmEarly;
     if (!parsedRoutes?.length) return null;
-    osrmEarly?.catch(() => {}); // kullanılmayan OSRM isteğinin hatası sessizce yutulur
+    // Durak varken rota bölümleri durağı atlayabileceğinden birleştirme yapılmaz.
+    if (parsedRoutes[0].source && !via.length) {
+      const osm = await Promise.race([osrmEarly, new Promise((resolve) => setTimeout(() => resolve(null), fast ? 2500 : 6000))]).catch(() => null);
+      if (osm?.length) parsedRoutes = fast ? [shortenWithOsm(parsedRoutes[0], osm[0]).route] : mergeSources(parsedRoutes, osm);
+    }
+    if (!fast) parsedRoutes = nearestFirst(parsedRoutes);
 
     if (options.cache !== false) {
       await saveRouteCache({ lat: to.lat, lon: to.lon, label: options.destinationLabel ?? '' }, parsedRoutes[0]);
@@ -161,6 +169,29 @@ export async function getDrivingRoute(from, to, options = {}) {
     logWarn('route-service', 'Rota alınamadı (muhtemelen internet yok)', error);
     return null;
   }
+}
+
+/** En yakın yol: en hızlıdan bu orandan fazla yavaş olmayan rotaların en kısası öne alınır. */
+const NEAREST_MAX_SLOWER = 1.05;
+const MAX_CHOICES = 3;
+
+function nearestFirst(routes) {
+  const fastest = Math.min(...routes.map((r) => r.durationMinutes));
+  const best = routes.filter((r) => r.durationMinutes <= fastest * NEAREST_MAX_SLOWER + 1).reduce((a, b) => (b.distanceKm < a.distanceKm - 0.1 ? b : a));
+  return [best, ...routes.filter((r) => r !== best)];
+}
+
+/** Servis rotalarını OpenStreetMap ile kısaltır; kısalan rotanın özgün hâli de seçenek olarak kalır. */
+function mergeSources(routes, osm) {
+  const merged = routes.map((route) => shortenWithOsm(route, osm[0]));
+  const saved = merged[0].savedM;
+  if (saved) logInfo('route-service', `Rota OpenStreetMap yollarıyla ${Math.round(saved)} m kısaldı`);
+  const choices = [];
+  for (const route of [...merged.map((m) => m.route), ...(saved ? [{ ...routes[0], tag: 'Eski yoldan' }] : [])]) {
+    const same = choices.some((c) => Math.abs(c.distanceKm - route.distanceKm) < 0.15 && Math.abs(c.durationMinutes - route.durationMinutes) < 1);
+    if (!same && choices.length < MAX_CHOICES) choices.push(route);
+  }
+  return choices;
 }
 
 /**
@@ -187,7 +218,18 @@ function parseRoute(osrmRoute, pass = []) {
     distanceKm: osrmRoute.distance / 1000,
     durationMinutes: osrmRoute.duration / 60,
     steps,
+    times: cumulativeTimes(legs),
   };
+}
+
+/** Başlangıçtan mesafe (m) -> süre (sn). */
+function cumulativeTimes(legs) {
+  const times = [{ at: 0, sec: 0 }];
+  for (const step of legs.flatMap((leg) => leg.steps ?? [])) {
+    const last = times[times.length - 1];
+    if (step.distance > 0) times.push({ at: last.at + step.distance, sec: last.sec + step.duration });
+  }
+  return times;
 }
 
 /** @type {Record<string, string>} OSRM yön (modifier) -> Türkçe. */

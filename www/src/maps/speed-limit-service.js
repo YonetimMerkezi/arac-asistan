@@ -17,6 +17,7 @@
  */
 
 import { runOverpassQuery } from './overpass-client.js';
+import { roadClassAt, roadDataVersion } from './road-class.js';
 import { logInfo, logWarn } from '../core/logger.js';
 
 /** @type {number} Önbellek hücre boyutu (derece, ≈4,4 km). */
@@ -52,7 +53,7 @@ function readStoredCell(key) {
       localStorage.removeItem(STORE_PREFIX + key);
       return null;
     }
-    return { at: data.at, ways: data.ways.map((w) => ({ limit: w[0], name: w[1], oneway: !!w[2], coords: w[3] })) };
+    return { at: data.at, ways: data.ways.map((w) => ({ limit: w[0], name: w[1], oneway: !!w[2], coords: w[3], cls: w[4] ?? null })) };
   } catch {
     return null;
   }
@@ -60,7 +61,7 @@ function readStoredCell(key) {
 
 function writeStoredCell(key, entry) {
   try {
-    const compact = entry.ways.map((w) => [w.limit, w.name, w.oneway ? 1 : 0, w.coords.map(([a, b]) => [Math.round(a * 1e5) / 1e5, Math.round(b * 1e5) / 1e5])]);
+    const compact = entry.ways.map((w) => [w.limit, w.name, w.oneway ? 1 : 0, w.coords.map(([a, b]) => [Math.round(a * 1e5) / 1e5, Math.round(b * 1e5) / 1e5]), w.cls]);
     const save = () => localStorage.setItem(STORE_PREFIX + key, JSON.stringify({ at: entry.at, ways: compact }));
     try {
       save();
@@ -93,6 +94,7 @@ function pruneStoredCells(keep) {
  * @property {number} limit - km/h
  * @property {string} name
  * @property {boolean} oneway
+ * @property {string|null} cls - OSM highway değeri (eski kayıtta yok)
  * @property {[number, number][]} coords - [lat, lon]
  */
 
@@ -166,6 +168,7 @@ function loadCell(lat, lon) {
           limit,
           name: el.tags?.name ?? el.tags?.ref ?? '',
           oneway: el.tags?.oneway === 'yes',
+          cls: el.tags?.highway ?? null,
           coords: el.geometry.map((g) => [g.lat, g.lon]),
         });
       }
@@ -223,6 +226,8 @@ function segmentInfo(lat, lon, a, b) {
   return { past, atStart: raw < 0, dist: Math.hypot(cx - px, cy - py), bearing: ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360 };
 }
 
+const isMajor = (cls) => ['motorway', 'trunk', 'primary'].includes(cls);
+
 const angleDiff = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
 
 /**
@@ -230,13 +235,15 @@ const angleDiff = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
  * @param {number} lat
  * @param {number} lon
  * @param {number|null} [headingDeg]
+ * @param {{cls: string}|null} [road] - bulunulan yolun sınıfı; ana yoldayken yandaki sokağın limiti alınmaz
  * @returns {{limit: number, name: string}|null}
  */
-export function findLimitAt(lat, lon, headingDeg = null) {
+export function findLimitAt(lat, lon, headingDeg = null, road = headingDeg === null ? null : roadClassAt(lat, lon, headingDeg)) {
   const entry = cellCache.get(cellKey(lat, lon));
   if (!entry) return null;
   let best = null;
   for (const way of entry.ways) {
+    if (road && isMajor(road.cls) && way.cls && !isMajor(way.cls.replace('_link', ''))) continue;
     for (let i = 0; i < way.coords.length - 1; i++) {
       const info = segmentInfo(lat, lon, way.coords[i], way.coords[i + 1]);
       if (info.dist > SNAP_METERS) continue;
@@ -246,7 +253,7 @@ export function findLimitAt(lat, lon, headingDeg = null) {
       if (headingDeg !== null && headingDeg !== undefined) {
         const diff = angleDiff(info.bearing, headingDeg);
         const aligned = way.oneway ? diff : Math.min(diff, 180 - diff); // çift yönlü yolda ters yön de uyumlu; tek yönlüde karşı şerit sayılmaz
-        if (aligned > 60) continue;
+        if (aligned > 35) continue; // kavşakta kesişen yol sayılmaz
         score += aligned * 0.3;
       }
       if (!best || score < best.score) best = { score, limit: way.limit, name: way.name };
@@ -266,36 +273,75 @@ export function routeLimitAt(limits, index) {
   return limits?.find((l) => index >= l.from && index < l.to)?.kmh ?? null;
 }
 
-/** OSM etiketi kesilince, rota servisinin limiti de değişmediyse son etiket bu kadar metre daha geçerli sayılır. */
+/** Aynı yolda etiket kesilince son etiket bu kadar metre daha geçerli sayılır. */
 const TAG_CARRY_M = 2000;
+/** Ana yolda bundan kısa (m) limit değişimi veri hatası sayılır (kavşak kolunun limiti yola bulaşıyor). */
+const MIN_RUN_M = 250;
+/** Rota servisinin limiti yol sınıfına göre bundan düşükse inanılmaz (ör. bölünmüş devlet yolunda kilometrelerce 30). */
+const LOWEST_PLAUSIBLE = { motorway: 70, trunk: 50, primary: 50 };
+
+/** @typedef {{limit: number, estimated: boolean}} RouteLimit */
+
+/** @type {WeakMap<object, {key: string, values: Map<number, object>}>} Rota parçası başına yol ve etiket (yeni veri gelince yenilenir). */
+const segmentCache = new WeakMap();
+
+function segmentInfoFor(coords, i) {
+  const key = `${roadDataVersion()}_${cellCache.size}`;
+  let cache = segmentCache.get(coords);
+  if (cache?.key !== key) { cache = { key, values: new Map() }; segmentCache.set(coords, cache); }
+  if (!cache.values.has(i)) {
+    const [aLat, aLon] = coords[i];
+    const [bLat, bLon] = coords[i + 1];
+    const lat = (aLat + bLat) / 2;
+    const lon = (aLon + bLon) / 2;
+    const heading = ((Math.atan2((bLon - aLon) * Math.cos((lat * Math.PI) / 180), bLat - aLat) * 180) / Math.PI + 360) % 360;
+    const road = roadClassAt(lat, lon, heading);
+    cache.values.set(i, { road, tag: findLimitAt(lat, lon, heading, road)?.limit ?? null });
+  }
+  return cache.values.get(i);
+}
 
 /**
- * Rotanın bir bölümündeki her parça (index -> index+1) için geçerli limit. Ekrandaki rozet, yol üstündeki
- * tabelalar ve sesli uyarı AYNI sonucu kullanır; eskiden rozet TomTom'dan, tabela OSM'den geldiği için çelişiyordu.
- * Öncelik: o yolun OSM etiketi, yoksa rota servisinin limiti. Aynı yolda etiket kısa süre kesilirse iki kaynak
- * arasında gidip gelinmez, son etiket sürdürülür.
+ * Rotanın bir bölümündeki her parça (index -> index+1) için geçerli limit. Ekrandaki gösterge, yol üstündeki
+ * tabelalar ve sesli uyarı yalnızca BU sonucu kullanır, birbirinden ayrı düşemez.
+ * Öncelik: rota servisinin akla yatkın limiti, yoksa OSM etiketi, o da yoksa ve servis tutarsızsa yol sınıfının yasal
+ * limiti (tahmini). OSM etiketi seyrek olduğundan öne alınınca limit 110-90-110 diye zıplıyordu.
  * @param {[number, number][]} coords - [lat, lon]
  * @param {number[]} cum - başlangıçtan mesafe (m)
  * @param {{from: number, to: number, kmh: number}[]|undefined} sections
  * @param {number} fromIndex
  * @param {number} toIndex
- * @returns {Map<number, number>} parça numarası -> km/sa (bilinmeyen parça yer almaz)
+ * @returns {Map<number, RouteLimit>} parça numarası -> limit (bilinmeyen parça yer almaz)
  */
 export function limitsAlongRoute(coords, cum, sections, fromIndex, toIndex) {
-  const result = new Map();
-  let tag = null;
-  for (let i = Math.max(0, fromIndex); i < Math.min(toIndex, coords.length - 1); i++) {
-    const [aLat, aLon] = coords[i];
-    const [bLat, bLon] = coords[i + 1];
-    const lat = (aLat + bLat) / 2;
-    const heading = ((Math.atan2((bLon - aLon) * Math.cos((lat * Math.PI) / 180), bLat - aLat) * 180) / Math.PI + 360) % 360;
-    const found = findLimitAt(lat, (aLon + bLon) / 2, heading);
+  /** @type {{from: number, to: number, value: RouteLimit|null, major: boolean}[]} */
+  const runs = [];
+  let carried = null;
+  const last = Math.min(toIndex, coords.length - 1);
+  for (let i = Math.max(0, fromIndex); i < last; i += 1) {
+    const { road, tag } = segmentInfoFor(coords, i);
+    if (tag !== null) carried = { limit: tag, cls: road?.cls, at: cum[i] };
+    else if (carried && (carried.cls !== road?.cls || cum[i] - carried.at > TAG_CARRY_M)) carried = null;
+    const osm = tag ?? carried?.limit ?? null;
     const service = routeLimitAt(sections, i);
-    if (found) tag = { limit: found.limit, service, at: cum[i] };
-    else if (tag && (tag.service !== service || cum[i] - tag.at > TAG_CARRY_M)) tag = null;
-    const limit = tag?.limit ?? service;
-    if (limit) result.set(i, limit);
+    const lowest = road && !road.ramp ? LOWEST_PLAUSIBLE[road.cls] ?? 0 : 0;
+    const trusted = service !== null && service >= lowest && !(tag !== null && tag - service >= 50);
+    let value = null;
+    // Yolun sınıfı henüz bilinmiyorsa düşük limit kesin sayılmaz: gösterilir ama tabela çizilmez, sesle duyurulmaz.
+    if (trusted) value = { limit: service, estimated: road === undefined && service < 50 };
+    else if (osm !== null) value = { limit: osm, estimated: false };
+    else if (service !== null) value = { limit: road.cls === 'motorway' ? 120 : road.oneway ? 110 : 90, estimated: true };
+    const run = runs[runs.length - 1];
+    const major = !road || (isMajor(road.cls) && !road.ramp);
+    if (run && run.value?.limit === value?.limit && run.value?.estimated === value?.estimated) { run.to = i + 1; run.major &&= major; }
+    else runs.push({ from: i, to: i + 1, value, major });
   }
+  // Ana yoldaki kısacık değişimler komşusuna katılır (baştaki ve sondaki kesik olabilir, onlara dokunulmaz).
+  for (let r = 1; r < runs.length - 1; r += 1) {
+    if (runs[r].major && cum[runs[r].to] - cum[runs[r].from] < MIN_RUN_M) runs[r].value = runs[r + 1].value ?? runs[r - 1].value;
+  }
+  const result = new Map();
+  for (const { from, to, value } of runs) if (value) for (let i = from; i < to; i += 1) result.set(i, value);
   return result;
 }
 

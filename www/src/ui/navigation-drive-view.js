@@ -41,7 +41,8 @@ import { OFFLINE_STYLE_URL, RASTER_STYLE, STYLE_URL, loadOffline } from '../maps
 import { isDownloadedAt, listRegions } from '../maps/offline-region-store.js';
 import { openOfflineRegionPanel } from './offline-region-panel.js';
 import { onPosition, getLastPosition, getStoredPosition, ensureGpsTracking } from '../core/gps-tracker.js';
-import { preloadLimitsAround, findLimitAt, routeLimitAt, limitsAlongRoute, defaultLimitForRoadClass } from '../maps/speed-limit-service.js';
+import { preloadLimitsAround, findLimitAt, limitsAlongRoute, defaultLimitForRoadClass } from '../maps/speed-limit-service.js';
+import { preloadRoads } from '../maps/road-class.js';
 import { updateSpeedWarning, OVER_TOLERANCE_KMH } from '../maps/speed-warning.js';
 import { getCachedCameras, onCamerasUpdate } from '../maps/speed-camera-service.js';
 import { onGearChange, isGearFeatureOn } from '../core/gear-advisor.js';
@@ -1463,19 +1464,19 @@ function updateLimit(pos) {
   // Rotadaysa limit, yol üstündeki tabelalarla aynı hesaptan gelir (bkz. limitsAlongRoute). Rotadan sapılmışsa
   // (yeni rota beklenirken) eski rotanın limiti geçersizdir, bulunulan yola bakılır.
   const onRoute = S.navActive && S.snap && S.offHits === 0 && S.snap.dist <= 60;
-  const at = onRoute ? S.snap : { lat: pos.latitude, lon: pos.longitude };
-  const confirmed = findLimitAt(at.lat, at.lon, heading)?.limit
-    ?? (onRoute ? S.routeLimits?.get(S.snap.index) ?? routeLimitAt(S.route?.limits, S.snap.index) : null) ?? null;
-  const value = confirmed ?? estimateLimitFromTiles(pos);
+  if (onRoute) refreshRouteLimits(); else void preloadRoads([[pos.latitude, pos.longitude]]);
+  const found = onRoute ? S.routeLimits.get(S.snap.index) : findLimitAt(pos.latitude, pos.longitude, heading);
+  const value = found?.limit ?? estimateLimitFromTiles(pos);
+  const estimated = !found || Boolean(found.estimated);
   if (value) {
-    S.limit = { value, estimated: confirmed === null };
+    S.limit = { value, estimated };
     S.limitAt = now;
   } else if (now - S.limitAt > LIMIT_HOLD_MS) {
     S.limit = null;
   }
   renderLimit(pos);
   // Limit şu an bilinmiyorsa eski limitle sesli uyarı verilmez.
-  updateSpeedWarning({ limit: value || null, estimated: confirmed === null, speedKmh: pos.speedKmh || 0, repeat: S.voice });
+  updateSpeedWarning({ limit: value || null, estimated, speedKmh: pos.speedKmh || 0, repeat: S.voice });
 }
 
 function renderLimit(pos) {
@@ -1498,18 +1499,30 @@ function renderGear({ active, ready, progress, gear, advice }) {
   badge.classList.toggle('down', advice?.type === 'down');
 }
 
+/** Aracın çevresindeki rota parçalarının limitlerini yeniler; gösterge ve tabelalar buradan okur. */
+function refreshRouteLimits() {
+  const index = S.snap?.index ?? S.progress;
+  // Kısa değişimler ayıklanabilsin diye biraz geriden başlanır.
+  let from = index;
+  while (from > 0 && S.cum[index] - S.cum[from] < 600) from -= 1;
+  const to = Math.min(S.coords.length, index + SIGN_AHEAD_POINTS);
+  void preloadRoads(S.coords.slice(from, to).filter((_, i) => i % 4 === 0));
+  S.routeLimits = limitsAlongRoute(S.coords, S.cum, S.route?.limits, from, to);
+}
+
 /* Rota üstündeki limit tabelaları */
 function drawSigns() {
   if (!S.map || !S.coords.length) return;
   const now = Date.now();
   if (now - S.signAt < 2500) return;
   S.signAt = now;
-  S.routeLimits = limitsAlongRoute(S.coords, S.cum, S.route?.limits, S.progress - 15, S.progress + SIGN_AHEAD_POINTS);
+  refreshRouteLimits();
   // Tabela yalnızca İLERİDEKİ limit değişimlerine konur; şu anki limit zaten üstteki rozette.
   const signs = [];
-  let last = S.routeLimits.get(S.progress) ?? null;
-  for (const [i, limit] of S.routeLimits) {
-    if (i <= S.progress || limit === last) continue;
+  const here = S.snap?.index ?? S.progress;
+  let last = S.routeLimits.get(here)?.limit ?? null;
+  for (const [i, { limit, estimated }] of S.routeLimits) {
+    if (i <= here || limit === last || estimated) continue;
     last = limit;
     signs.push({ lat: S.coords[i][0], lon: S.coords[i][1], limit });
   }

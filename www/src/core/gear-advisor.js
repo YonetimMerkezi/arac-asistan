@@ -24,15 +24,17 @@ const PAIR_MS = 700;
 /** Bu süre veri gelmezse vites gösterimi kapanır. */
 const INACTIVE_MS = 4000;
 const SAVE_EVERY_MS = 30000;
-/** Öneri ancak bu kadar süre değişmeden geçerli kalırsa söylenir. */
-const HOLD_MS = { up: 3000, down: 1200 };
-/** İki sesli öneri arası en az süre; aynı öneri uygulanmazsa en erken bu kadar sonra yinelenir. */
-const MIN_GAP_MS = 8000;
-const REPEAT_MS = 60000;
+/** İki sesli öneri arası en az süre (art arda 2-3-4 geçişine yetişsin); aynı öneri uygulanmazsa bu kadar sonra yinelenir. */
+const MIN_GAP_MS = 2500;
+const REPEAT_MS = 30000;
 /** Öneri uygulanana kadar bip bu aralıkla, en çok bu kadar kez yinelenir. */
 const BEEP_GAP_MS = 2500;
 const BEEP_COUNT = 4;
-const UP_AFTER_DOWN_MS = 15000;
+const UP_AFTER_DOWN_MS = 8000;
+/** Motor yükü bundan eskiyse kullanılmaz (ms). */
+const LOAD_MAX_AGE_MS = 3000;
+/** İvme bu süreden (ms) hesaplanır. */
+const ACCEL_WINDOW_MS = 1600;
 /** Bip ile sözün üst üste binmemesi için söz bu kadar sonra başlar. */
 const SPEAK_AFTER_BEEP_MS = 450;
 
@@ -159,16 +161,18 @@ function onSample() {
 
   const gear = model.detect(rpm, speed, at);
   speeds.push({ at, speed });
-  while (speeds.length > 2 && at - speeds[1].at >= 2500) speeds.shift();
+  while (speeds.length > 2 && at - speeds[1].at >= ACCEL_WINDOW_MS) speeds.shift();
   const span = (at - speeds[0].at) / 1000;
   const accel = span >= 1 ? (speed - speeds[0].speed) / span : 0;
-  let raw = adviseGear({ model, gear, rpm, speed, load: getLivePidValue('04')?.value ?? null, accel, diesel: settings.fuel === 'diesel' });
+  const loadEntry = getLivePidValue('04');
+  const load = loadEntry && at - loadEntry.updatedAt <= LOAD_MAX_AGE_MS ? loadEntry.value : null;
+  let raw = adviseGear({ model, gear, rpm, speed, load, accel, diesel: settings.fuel === 'diesel' });
 
   // Az önce düşürülen vites hemen geri artırtılmasın (yokuşta bir düşür bir artır demesin).
   if (raw?.type === 'up' && at - lastDownAt < UP_AFTER_DOWN_MS) raw = null;
   const key = raw ? `${raw.type}${raw.gear}` : '';
   if (key !== candidate.key) candidate = { key, since: at };
-  const due = raw && at - candidate.since >= HOLD_MS[raw.type];
+  const due = raw && at - candidate.since >= raw.holdMs;
   if (due && raw.type === 'down') lastDownAt = at;
   const advice = due ? { type: raw.type, gear: shown(raw.gear) } : null;
 
@@ -191,7 +195,7 @@ function speakGear(gear, advice, rawGear, at) {
     if (at - lastSpoken.at >= (key === lastSpoken.key ? REPEAT_MS : MIN_GAP_MS)) {
       lastSpoken = { key, at };
       announcedGear = gear;
-      const text = `Vitesi ${advice.type === 'up' ? 'artır' : 'düşür'}, ${TO_GEAR[advice.gear]} geç.`;
+      const text = `Vites ${advice.type === 'up' ? 'artır' : 'düşür'}, ${TO_GEAR[advice.gear]}.`;
       setTimeout(() => void speak(text), SPEAK_AFTER_BEEP_MS);
       return;
     }

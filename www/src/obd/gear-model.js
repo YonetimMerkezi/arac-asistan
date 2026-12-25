@@ -34,10 +34,10 @@ export class GearModel {
   get totalSeconds() { return this.bins.reduce((a, b) => a + b, 0); }
 
   /** Vites numaraları güvenle bilinecek kadar öğrenildi mi? */
-  get ready() { return this.gears.size >= 3 && this.totalSeconds >= MIN_TOTAL_S; }
+  get ready() { return this.learned >= 3 && this.totalSeconds >= MIN_TOTAL_S; }
 
   /** 0-1 arası öğrenme ilerlemesi (ekranda göstermek için). */
-  get progress() { return this.ready ? 1 : Math.min(0.99, (Math.min(1, this.totalSeconds / MIN_TOTAL_S) + Math.min(1, this.gears.size / 3)) / 2); }
+  get progress() { return this.ready ? 1 : Math.min(0.99, (Math.min(1, this.totalSeconds / MIN_TOTAL_S) + Math.min(1, this.learned / 3)) / 2); }
 
   /**
    * Yeni devir/hız ölçümü. Oran bir süredir sabitse öğrenir.
@@ -111,6 +111,17 @@ export class GearModel {
     };
     walk(0, 0, [], 0);
     this.gears = new Map(best.picks.map(([c, g]) => [g, clusters[c].log]));
+    /** Gerçekten ölçülmüş vites sayısı. */
+    this.learned = this.gears.size;
+    // Az kullanıldığı için öğrenilmemiş aradaki vites komşularından hesaplanır; yoksa 3'ten 5'e atlanırdı.
+    const known = [...this.gears.keys()].sort((a, b) => a - b);
+    for (let i = 1; i < known.length; i++) {
+      const [lo, hi] = [known[i - 1], known[i]];
+      for (let g = lo + 1; g < hi; g++) {
+        const share = (TYPICAL[lo - 1] - TYPICAL[g - 1]) / (TYPICAL[lo - 1] - TYPICAL[hi - 1]);
+        this.gears.set(g, this.gears.get(lo) + (this.gears.get(hi) - this.gears.get(lo)) * share);
+      }
+    }
   }
 
   /**
@@ -148,43 +159,47 @@ export class GearModel {
   toJSON() { return { bins: this.bins.map((v) => Math.round(v * 10) / 10) }; }
 }
 
-/** Yakıta göre devir eşikleri: dizel düşük devirde daha güçlüdür. */
+/**
+ * Yakıta göre devir eşikleri (dizel düşük devirde daha güçlüdür).
+ * up: hafif ve tam yükte vites artırma devri; upLands: yeni viteste kalması gereken en düşük devir;
+ * lugging: gaza basılıyken ve basılmıyorken "çok düşük" devir; strained: yokuşta güç yetmeyince düşürme sınırı;
+ * downLands: düşürülünce varılmak istenen devir; downMax: düşürmenin çıkaracağı en yüksek devir.
+ */
 const LIMITS = {
-  petrol: { upFrom: 2300, upLands: 1500, strained: 1900, lugging: 1250, downLands: 1600 },
-  diesel: { upFrom: 2000, upLands: 1300, strained: 1600, lugging: 1100, downLands: 1400 },
+  petrol: { up: [2200, 3100], upLands: 1600, lugging: [1450, 1200], strained: 2500, downLands: 1550, downMax: 3800 },
+  diesel: { up: [1850, 2600], upLands: 1350, lugging: [1250, 1050], strained: 2000, downLands: 1350, downMax: 3200 },
 };
+/** Gaza basıldığının göstergesi (motor yükü %). */
+const THROTTLE_LOAD = 35;
 
 /**
- * O an için vites önerisi. Yükü ve ivmeyi gözetir: yokuşta, sollamada, güçlü hızlanmada "artır" demez.
+ * O an için vites önerisi. Artırma devri yüke göre kayar: sakin sürüşte erken, güçlü hızlanmada geç. Hep BİR sonraki
+ * vites önerilir (3 -> 4 -> 5).
  * @param {{model: GearModel, gear: number|null, rpm: number, speed: number, load: number|null, accel: number, diesel: boolean}} s
- *   accel: km/sa / sn
- * @returns {{type: 'up'|'down', gear: number}|null}
+ *   accel: km/sa / sn; load: motor yükü %, okunamıyorsa null
+ * @returns {{type: 'up'|'down', gear: number, holdMs: number}|null} holdMs: söylenmeden önce geçerli kalması gereken süre
  */
 export function adviseGear({ model, gear, rpm, speed, load, accel, diesel }) {
   if (gear === null) return null;
   const lim = diesel ? LIMITS.diesel : LIMITS.petrol;
+  // Yük okunamıyorsa hızlanmadan kestirilir.
+  const effort = Math.min(1, Math.max(0, load === null ? accel / 4 : (load - 40) / 45));
+  const uphill = load !== null && load >= 70 && accel < 0.5; // çok gaz, hızlanma yok: yokuş ya da ağır yük
 
-  if (rpm >= lim.upFrom && accel > -1 && accel < (load === null ? 1 : 3)) {
-    let target = null;
-    for (const g of [...model.gears.keys()].sort((a, b) => a - b)) {
-      if (g <= gear) continue;
-      const next = model.rpmIn(g, speed);
-      if (next < lim.upLands) break;
-      // Aynı gücü daha düşük devirde vermek için motorun taşıyacağı yük: fazla çıkarsa araç zorlanır.
-      if (load !== null && load * (rpm / next) > 80) break;
-      target = g;
-    }
-    return target ? { type: 'up', gear: target } : null;
+  const upFrom = lim.up[0] + (lim.up[1] - lim.up[0]) * effort;
+  const next = model.rpmIn(gear + 1, speed);
+  if (next !== null && rpm >= upFrom && next >= lim.upLands && accel > -1 && !uphill) {
+    return { type: 'up', gear: gear + 1, holdMs: rpm > upFrom + 500 ? 500 : 1200 };
   }
 
-  // Motor boğuluyor: devir düşük (gaza basılmasa da; frenle duran araçta değil, orada zaten debriyaja basılır).
-  const lugging = rpm < lim.lugging && accel > -4;
-  // Güç yetmiyor: yokuş ya da sollama; yüksek yükte düşük devir ve araç hızlanamıyor.
-  const strained = load !== null && load >= 75 && rpm < lim.strained && accel < 1;
-  if (gear > 2 && (lugging || strained)) {
+  if (gear <= 2) return null;
+  const throttle = load === null ? accel > -0.5 : load >= THROTTLE_LOAD;
+  const lugging = throttle ? rpm < lim.lugging[0] : rpm < lim.lugging[1] && accel > -2.5; // frenle duran araçta söylenmez
+  const strained = uphill && rpm < lim.strained;
+  if (lugging || strained) {
     const lower = [...model.gears.keys()].filter((g) => g < gear && g >= 2).sort((a, b) => b - a);
-    const target = lower.find((g) => model.rpmIn(g, speed) >= lim.downLands) ?? lower[lower.length - 1];
-    if (target && model.rpmIn(target, speed) < 3500) return { type: 'down', gear: target };
+    const target = lower.find((g) => model.rpmIn(g, speed) >= Math.max(lim.downLands, strained ? rpm * 1.15 : 0)) ?? lower[lower.length - 1];
+    if (target && model.rpmIn(target, speed) < lim.downMax) return { type: 'down', gear: target, holdMs: strained ? 1500 : 1000 };
   }
   return null;
 }
