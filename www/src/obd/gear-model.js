@@ -169,6 +169,8 @@ const LIMITS = {
   petrol: { up: [2200, 3100], upLands: 1600, lugging: [1450, 1200], strained: 2500, downLands: 1550, downMax: 3800 },
   diesel: { up: [1850, 2600], upLands: 1350, lugging: [1250, 1050], strained: 2000, downLands: 1350, downMax: 3200 },
 };
+/** 5. ve 6. vitese geçiş bu kadar daha yüksek devirde önerilir: üst viteslerde erken artırınca araç bayılıyor. */
+const TOP_GEAR_EXTRA_RPM = 350;
 /** Gaza basıldığının göstergesi (motor yükü %). */
 const THROTTLE_LOAD = 35;
 
@@ -186,7 +188,7 @@ export function adviseGear({ model, gear, rpm, speed, load, accel, diesel }) {
   const effort = Math.min(1, Math.max(0, load === null ? accel / 4 : (load - 40) / 45));
   const uphill = load !== null && load >= 70 && accel < 0.5; // çok gaz, hızlanma yok: yokuş ya da ağır yük
 
-  const upFrom = lim.up[0] + (lim.up[1] - lim.up[0]) * effort;
+  const upFrom = lim.up[0] + (lim.up[1] - lim.up[0]) * effort + (gear >= 4 ? TOP_GEAR_EXTRA_RPM : 0);
   const next = model.rpmIn(gear + 1, speed);
   if (next !== null && rpm >= upFrom && next >= lim.upLands && accel > -1 && !uphill) {
     return { type: 'up', gear: gear + 1, holdMs: rpm > upFrom + 500 ? 500 : 1200 };

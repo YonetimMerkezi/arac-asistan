@@ -27,6 +27,7 @@ import { micButtonMarkup } from './voice-button.js';
 import { iconMarkup } from './icons.js';
 import { queryPid, queryPidPair } from '../obd/elm327.js';
 import { readLitersPerHour, estimateLitersPer100Km, canEstimateFuel } from '../fuel/instant-consumption.js';
+import { getActiveView } from '../core/view-router.js';
 import { getWidgetDefinition, GEAR_WIDGET } from '../obd/widget-registry.js';
 import { isGearFeatureOn, onGearChange } from '../core/gear-advisor.js';
 import { getState as getBluetoothState, onStateChange, tryAutoConnect, scanAndConnectElm } from '../bluetooth/bluetooth-manager.js';
@@ -49,16 +50,16 @@ const HOT_PIDS = new Set(['0C', '0D']);
 
 /** Bir tur için okuma sırası: widget listesi + ortada sıcak PID'lerin ikinci okuması. */
 function buildPassOrder(widgets) {
-  const order = [...widgets];
-  // Hız (0D) panelde olmasa bile okunur: navigasyon, hız uyarısı ve yolculuk kaydı gerçek araç hızını bundan alır.
-  if (!widgets.some((w) => w.pid === '0D')) order.unshift({ pid: '0D', synthetic: true });
-  if (isGearFeatureOn()) {
-    // Vites hesabı devri hızla AYNI anda, motor yükünü ise ara sıra ister (panelde olmasalar bile).
-    if (!widgets.some((w) => w.pid === '0C')) order.unshift({ pid: '0C', synthetic: true });
-    if (!widgets.some((w) => w.pid === '04') && passCounter % 3 === 0) order.push({ pid: '04', synthetic: true });
-  }
-  const hot = widgets.filter((w) => HOT_PIDS.has(w.pid));
-  if (hot.length && widgets.length > 3) order.splice(Math.ceil(order.length / 2), 0, ...hot);
+  // Devir ve hız art arda okunur: çoklu sorguyu desteklemeyen araçta araya başka okuma girerse ikisi farklı ana
+  // ait sayılıyor ve vites hesaplanamıyordu. Hız (0D) panelde olmasa da okunur (navigasyon, uyarı, yolculuk kaydı).
+  const hot = ['0C', '0D']
+    .map((pid) => widgets.find((w) => w.pid === pid) ?? (pid === '0D' || isGearFeatureOn() ? { pid, synthetic: true } : null))
+    .filter(Boolean);
+  const rest = widgets.filter((w) => !HOT_PIDS.has(w.pid));
+  const order = [...hot, ...rest];
+  // Vites hesabı motor yükünü de ara sıra ister (panelde olmasa bile).
+  if (isGearFeatureOn() && !widgets.some((w) => w.pid === '04') && passCounter % 3 === 0) order.push({ pid: '04', synthetic: true });
+  if (rest.length > 1) order.splice(Math.ceil(order.length / 2), 0, ...hot);
   return order;
 }
 let passCounter = 0;
@@ -492,7 +493,8 @@ async function startPolling() {
     const pairSkip = new Set();
     const order = buildPassOrder(config.widgets);
     for (const instance of order) {
-      if (!alive() || editMode) break;
+      // Düzenleme modu yalnızca Panel açıkken okumayı durdurur; başka ekrana geçilince veri kesilmesin.
+      if (!alive() || (editMode && getActiveView() === 'dashboard')) break;
       const def = getWidgetDefinition(instance.pid);
       if (!def) continue;
       // Araçta desteklenmeyen PID'i sorgulamak her turda zaman aşımı/boş yanıtla akışı yavaşlatır.

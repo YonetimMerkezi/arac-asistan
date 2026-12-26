@@ -45,7 +45,7 @@ import { preloadLimitsAround, findLimitAt, limitsAlongRoute, defaultLimitForRoad
 import { preloadRoads } from '../maps/road-class.js';
 import { updateSpeedWarning, OVER_TOLERANCE_KMH } from '../maps/speed-warning.js';
 import { getCachedCameras, onCamerasUpdate } from '../maps/speed-camera-service.js';
-import { onGearChange, isGearFeatureOn } from '../core/gear-advisor.js';
+import { onGearChange, getGearState, isGearFeatureOn } from '../core/gear-advisor.js';
 import { getLivePidValue, onLiveDataChange } from '../core/vehicle-live-data-store.js';
 import { getLatestLitersPerHour, estimateLitersPer100Km } from '../fuel/instant-consumption.js';
 import { onViewChange, getActiveView, navigateTo } from '../core/view-router.js';
@@ -1490,9 +1490,10 @@ function renderLimit(pos) {
 function renderGear({ active, ready, progress, gear, advice }) {
   const badge = el('ndv-gear-badge');
   if (!badge) return;
-  badge.style.display = active && isGearFeatureOn() ? 'flex' : 'none';
-  setText('ndv-gear-val', ready && gear !== null ? String(gear) : '–');
-  setText('ndv-gear-note', !ready ? `öğreniyor %${Math.round(progress * 100)}` : advice ? `${advice.type === 'up' ? '▲' : '▼'} ${advice.gear}` : 'vites');
+  // Sürüş sırasında rozet hiç kaybolmaz; araçtan veri gelmiyorsa bunu yazar.
+  badge.style.display = (active || S.navActive) && isGearFeatureOn() ? 'flex' : 'none';
+  setText('ndv-gear-val', active && ready && gear !== null ? String(gear) : '–');
+  setText('ndv-gear-note', !active ? 'veri yok' : !ready ? `öğreniyor %${Math.round(progress * 100)}` : advice ? `${advice.type === 'up' ? '▲' : '▼'} ${advice.gear}` : 'vites');
   badge.classList.toggle('up', advice?.type === 'up');
   badge.classList.toggle('down', advice?.type === 'down');
 }
@@ -1997,6 +1998,7 @@ function startNavigation() {
   setNavFullscreen(false);
   S.navActive = true;
   void setNavigationActive(true);
+  renderGear(getGearState());
   S.progress = 0;
   S.map?.getSource('alt-routes')?.setData({ type: 'FeatureCollection', features: [] });
   renderAlternatives();
@@ -2015,6 +2017,7 @@ function startNavigation() {
 function finishNavigation(arrived = true) {
   S.navActive = false;
   void setNavigationActive(false);
+  renderGear(getGearState());
   show('ndv-turn-card', 'none');
   el('ndv-trip')?.classList.remove('on');
   exitFullscreen();
@@ -2032,6 +2035,7 @@ function finishNavigation(arrived = true) {
 function cancelRoute() {
   S.navActive = false;
   void setNavigationActive(false);
+  renderGear(getGearState());
   S.alts = [];
   S.map?.getSource('alt-routes')?.setData({ type: 'FeatureCollection', features: [] });
   renderAlternatives();
@@ -2542,6 +2546,7 @@ export async function initNavigationDriveView() {
     S.miniClosed = false;
     if (v !== 'navigation-drive') setNavFullscreen(false);
     placeNavigation();
+    renderGear(getGearState());
     if (v === 'navigation-drive') requestAnimationFrame(() => S.map?.resize());
   });
   initNavigationPip({
