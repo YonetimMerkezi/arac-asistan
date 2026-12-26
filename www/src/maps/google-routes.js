@@ -9,6 +9,9 @@
  * ayda 10.000 istek. Uygulama trafikli rotayı 4.500'de, trafiksizi 9.000'de keser; sınır dolunca ya da
  * anahtarda Routes API kapalıysa null döner ve çağıran (route-service.js) TomTom / OSRM'e geçer.
  *
+ * Rota yalnızca hedef seçilince ve rotadan çıkılınca istenir. Kartsız "demo" anahtarın günlük hakkı 100 istektir: trafikli
+ * istek reddedilirse trafiksizi denenir, hak dolarsa (429) bir saat Google'a sorulmaz.
+ *
  * Sonuç, uygulamanın rota biçimindedir: coordinates [lat,lon][], distanceKm, durationMinutes, steps
  * ({instruction, distanceMeters, name, exit, location}), trafficDelayMin, traffic ({from,to,mag}), source.
  * ---------------------------------------------------------------------------
@@ -21,6 +24,9 @@ const ENDPOINT = 'https://routes.googleapis.com/directions/v2:computeRoutes';
 const TIMEOUT_MS = 8000;
 const USAGE_KEY = 'sda.googleRoutesUsage';
 const DISABLED_KEY = 'sda.googleRoutesDisabledUntil';
+const QUOTA_KEY = 'sda.googleRoutesQuotaUntil';
+/** Anahtar trafikli rotayı reddetti: anahtar değişene dek trafiksiz istenir. */
+const PLAIN_KEY = 'sda.googleRoutesPlain';
 export const GOOGLE_ROUTES_PRO_LIMIT = 4500;
 export const GOOGLE_ROUTES_BASIC_LIMIT = 9000;
 
@@ -33,7 +39,6 @@ const FIELD_MASK = [
   'routes.legs.steps.startLocation',
   'routes.legs.steps.navigationInstruction',
   'routes.legs.endLocation',
-  'routes.travelAdvisory.speedReadingIntervals',
   'routes.optimizedIntermediateWaypointIndex',
 ].join(',');
 
@@ -55,20 +60,20 @@ function count(kind) {
   try { localStorage.setItem(USAGE_KEY, JSON.stringify(u)); } catch { /* önemsiz */ }
 }
 
-function disabledUntil() {
-  try { return Number(localStorage.getItem(DISABLED_KEY) || 0); } catch { return 0; }
-}
+const stored = (key) => { try { return Number(localStorage.getItem(key) || 0); } catch { return 0; } };
+const remember = (key, value) => { try { localStorage.setItem(key, String(value)); } catch { /* önemsiz */ } };
 
 /** Anahtarda Routes API kapalıysa bir süre denenmez (her rotada boşuna 1 sn kaybedilmesin). */
 export function getGoogleRoutesProblem() {
-  return Date.now() < disabledUntil() ? 'Routes API bu anahtarda etkin değil (Google Cloud > API\'ler > Routes API).' : null;
+  if (Date.now() < stored(QUOTA_KEY)) return 'Google rota hakkı doldu; şimdilik rotalar diğer kaynaklardan geliyor.';
+  return Date.now() < stored(DISABLED_KEY) ? 'Routes API bu anahtarda etkin değil (Google Cloud > API\'ler > Routes API).' : null;
 }
 
 export const hasGoogleRoutes = () => hasGooglePlaces() && !getGoogleRoutesProblem();
 
 /** Anahtar değişince "kapalı" işareti temizlenir (kullanıcı API'yi etkinleştirmiş olabilir). */
 export function resetGoogleRoutesProblem() {
-  try { localStorage.removeItem(DISABLED_KEY); } catch { /* önemsiz */ }
+  try { [DISABLED_KEY, QUOTA_KEY, PLAIN_KEY].forEach((key) => localStorage.removeItem(key)); } catch { /* önemsiz */ }
 }
 
 /** Google kodlu çoklu çizgi (polyline, hassasiyet 1e5) -> [lat, lon][] */
@@ -190,7 +195,7 @@ const waypoint = (p, extra = {}) => ({ location: { latLng: { latitude: p.lat, lo
 export async function googleRoutes(from, to, { alternatives = true, via = [], pass = [], optimize = false, heading = null } = {}) {
   if (!hasGoogleRoutes()) return null;
   const u = readUsage();
-  const traffic = u.pro < GOOGLE_ROUTES_PRO_LIMIT;
+  const traffic = u.pro < GOOGLE_ROUTES_PRO_LIMIT && !stored(PLAIN_KEY);
   if (!traffic && u.basic >= GOOGLE_ROUTES_BASIC_LIMIT) return null;
 
   const originExtra = Number.isFinite(heading) ? { location: { heading: Math.round(((heading % 360) + 360) % 360) } } : {};
@@ -217,14 +222,20 @@ export async function googleRoutes(from, to, { alternatives = true, via = [], pa
     const response = await fetch(ENDPOINT, {
       method: 'POST',
       signal: controller.signal,
-      headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': getGooglePlacesKey(), 'X-Goog-FieldMask': FIELD_MASK },
+      headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': getGooglePlacesKey(), 'X-Goog-FieldMask': traffic ? `${FIELD_MASK},routes.travelAdvisory.speedReadingIntervals` : FIELD_MASK },
       body: JSON.stringify(body),
     });
     if (!response.ok) {
       let detail = '';
       try { detail = (await response.json())?.error?.message ?? ''; } catch { /* gövde yok */ }
-      if (response.status === 403 || /not been used|disabled|not enabled|API_KEY_SERVICE_BLOCKED/i.test(detail)) {
-        try { localStorage.setItem(DISABLED_KEY, String(Date.now() + 6 * 3600 * 1000)); } catch { /* önemsiz */ }
+      if (response.status === 429) remember(QUOTA_KEY, Date.now() + 3600 * 1000);
+      else if (traffic && (response.status === 403 || response.status === 400)) {
+        logWarn('google-routes', `Trafikli rota reddedildi, trafiksiz deneniyor: HTTP ${response.status} ${detail}`);
+        remember(PLAIN_KEY, 1);
+        return await googleRoutes(from, to, { alternatives, via, pass, optimize, heading });
+      } else if (response.status === 403 || /not been used|disabled|not enabled|API_KEY_SERVICE_BLOCKED/i.test(detail)) {
+        remember(DISABLED_KEY, Date.now() + 6 * 3600 * 1000);
+        remember(PLAIN_KEY, ''); // sorun trafikte değilmiş; API açılınca trafikli yeniden denensin
         logWarn('google-routes', `Routes API kullanılamıyor (6 saat denenmeyecek): HTTP ${response.status} ${detail}`);
       }
       throw new Error(`HTTP ${response.status} ${detail}`.trim());

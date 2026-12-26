@@ -123,10 +123,6 @@ const S = {
   satellite: (() => { try { return localStorage.getItem('sda.nav.sat') === '1'; } catch { return false; } })(),
   alts: [],
   altIdx: 0,
-  fasterBusy: false,
-  fasterCheckAt: 0,
-  fasterCandidate: null,
-  fasterMuteUntil: 0,
   follow: true,
   navActive: false,
   fullscreen: false,
@@ -278,7 +274,6 @@ function ensureLayout() {
       <button id="ndv-expand-btn" type="button" aria-label="Haritayı tam ekran yap">⛶</button>
       <button id="ndv-offline-btn" type="button" aria-label="Bu bölgeyi internetsiz kullanım için indir">⬇</button>
       <button id="ndv-fullscreen-exit" type="button" aria-label="Tam ekrandan çık">×</button>
-      <div id="ndv-faster"><div id="ndv-faster-text"></div><button id="ndv-faster-yes" type="button">Geç</button><button id="ndv-faster-no" type="button" aria-label="Kapat">×</button></div>
       <div id="ndv-turn-card"><div id="ndv-lanes"></div><div id="ndv-turn-arrow">↑</div><div class="ndv-turn-text"><strong id="ndv-turn-distance">--</strong><span id="ndv-turn-instruction">Navigasyon hazır</span><small id="ndv-turn-road"></small></div></div>
     </div>
     <div id="ndv-trip" aria-label="Hedefe kalan"><strong id="ndv-trip-time">--</strong><div><b id="ndv-trip-dist">--</b><small>kalan yol</small></div><div><b id="ndv-trip-eta">--</b><small>varış</small></div></div>
@@ -521,11 +516,6 @@ function injectCss() {
 #ndv-alts button{flex:0 0 auto;padding:8px 12px;border:1px solid var(--sda-hairline,rgba(255,255,255,.14));border-radius:12px;background:var(--sda-bg-elevated,#191e27);color:inherit;font-size:12px;font-weight:700;text-align:left}
 #ndv-alts button small{display:block;font-size:10px;font-weight:600;color:var(--sda-text-muted,#8992a3)}
 #ndv-alts button.on{border-color:#3b9bff;background:#3b9bff22}
-#ndv-faster{display:none;position:absolute;left:10px;right:62px;bottom:10px;z-index:14;align-items:center;gap:8px;padding:8px 10px;border-radius:14px;background:#0e1118f2;color:#fff;box-shadow:0 4px 18px #0006}
-#ndv-faster-text{flex:1;min-width:0;font-size:12px;font-weight:700}
-#ndv-faster button{flex:0 0 auto;border:0;border-radius:10px;padding:8px 12px;font-weight:800;font-size:12px}
-#ndv-faster-yes{background:#22c55e;color:#06210f}
-#ndv-faster-no{background:#ffffff1f;color:#fff}
 #ndv-root.ndv-fullscreen #ndv-alts{display:none!important}
 @media(max-width:380px){#ndv-turn-card{left:6px}.ndv-turn-text strong{font-size:18px}.ndv-turn-text span{font-size:11px}#ndv-speed-card{width:56px;height:56px}}
 .maplibregl-ctrl-attrib{font-size:9px!important}
@@ -1941,55 +1931,6 @@ function renderAlternatives() {
   box.querySelectorAll('[data-alt]').forEach((b) => { b.onclick = () => applyRouteChoice(Number(b.dataset.alt)); });
 }
 
-/* ---- Yolda daha hızlı rota denetimi (Google Haritalar'daki "daha hızlı rota bulundu") ---- */
-
-const FASTER_CHECK_MS = 120000;
-const FASTER_MIN_GAIN_MIN = 3;
-
-async function checkFasterRoute() {
-  if (!S.navActive || !S.dest || S.rerouteBusy || S.fasterBusy || !S.lastPos) return;
-  if (Date.now() - S.fasterCheckAt < FASTER_CHECK_MS) return;
-  S.fasterCheckAt = Date.now();
-  S.fasterBusy = true;
-  try {
-    const here = S.lastPos;
-    const routes = await getDrivingRoute({ lat: here.latitude, lon: here.longitude }, { lat: S.dest.lat, lon: S.dest.lon }, { destinationLabel: S.dest.label, cache: false, via: S.stops, pass: S.stops.map((x) => Boolean(x.pass)), heading: routingHeading() });
-    if (!routes?.length || !S.navActive) return;
-    const remainingM = Math.max(1, S.total - (S.cum[S.progress] ?? 0));
-    const remainingMin = (S.route.durationMinutes || 0) * (remainingM / S.total);
-    const cand = routes[0];
-    const gain = remainingMin - cand.durationMinutes;
-    const different = Math.abs(cand.distanceKm * 1000 - remainingM) > 400;
-    if (gain >= Math.max(FASTER_MIN_GAIN_MIN, remainingMin * 0.08) && different && Date.now() > S.fasterMuteUntil) {
-      S.fasterCandidate = cand;
-      const mins = Math.round(gain);
-      setText('ndv-faster-text', `Daha hızlı rota bulundu: ${mins} dk kazanç`);
-      show('ndv-faster', 'flex');
-      say(`Daha hızlı bir rota bulundu. ${mins} dakika kazanırsınız. Geçmek için ekrana dokunun.`, { interrupt: false });
-    }
-  } catch (error) {
-    logWarn('navigation', 'Hızlı rota denetimi başarısız', error);
-  } finally {
-    S.fasterBusy = false;
-  }
-}
-
-function hideFaster(mute) {
-  show('ndv-faster', 'none');
-  S.fasterCandidate = null;
-  if (mute) S.fasterMuteUntil = Date.now() + 300000;
-}
-
-function acceptFaster() {
-  const cand = S.fasterCandidate;
-  hideFaster(false);
-  if (!cand) return;
-  S.alts = [cand];
-  applyRouteChoice(0);
-  clearSigns();
-  say('Yeni rota seçildi.', { interrupt: false });
-}
-
 const formatDistKm = (km) => (km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(km < 10 ? 1 : 0)} km`);
 
 async function reroute() {
@@ -2048,7 +1989,6 @@ function startNavigation() {
   S.navActive = true;
   void setNavigationActive(true);
   S.progress = 0;
-  S.fasterCheckAt = Date.now();
   S.map?.getSource('alt-routes')?.setData({ type: 'FeatureCollection', features: [] });
   renderAlternatives();
   show('ndv-turn-card', 'flex');
@@ -2066,7 +2006,6 @@ function startNavigation() {
 function finishNavigation(arrived = true) {
   S.navActive = false;
   void setNavigationActive(false);
-  hideFaster(false);
   show('ndv-turn-card', 'none');
   el('ndv-trip')?.classList.remove('on');
   exitFullscreen();
@@ -2084,7 +2023,6 @@ function finishNavigation(arrived = true) {
 function cancelRoute() {
   S.navActive = false;
   void setNavigationActive(false);
-  hideFaster(false);
   S.alts = [];
   S.map?.getSource('alt-routes')?.setData({ type: 'FeatureCollection', features: [] });
   renderAlternatives();
@@ -2229,7 +2167,6 @@ function onPositionUpdate(pos) {
     // Duran araç (park/yolun dışı) ve yeni rotadan hemen sonraki sessiz dönem yeniden rota tetiklemez: aksi halde yol dışındaki araç için sürekli rota üretilip harita sıfırlanıyordu.
     if (S.offHits >= OFF_ROUTE_HITS && (pos.speedKmh || 0) >= 5 && Date.now() >= (S.rerouteQuietUntil || 0)) void reroute();
     drawSigns();
-    void checkFasterRoute();
   } else {
     S.snap = null;
   }
@@ -2523,8 +2460,6 @@ function bindEvents() {
     if (S.voice) say('Sesli yönlendirme açık.'); else clearSpeechQueue();
   });
   el('ndv-start-btn')?.addEventListener('click', startNavigation);
-  el('ndv-faster-yes')?.addEventListener('click', acceptFaster);
-  el('ndv-faster-no')?.addEventListener('click', () => hideFaster(true));
   el('ndv-cancel-btn')?.addEventListener('click', cancelRoute);
   el('ndv-fullscreen-exit')?.addEventListener('click', () => { if (S.navActive) finishNavigation(false); else setNavFullscreen(false); });
   el('ndv-expand-btn')?.addEventListener('click', () => setNavFullscreen(true));
