@@ -303,7 +303,7 @@ function injectCss() {
   style.textContent = `
 [data-view="navigation-drive"]{width:100%!important;height:100%!important;min-width:0!important;min-height:0!important;display:flex!important;overflow:hidden!important;box-sizing:border-box!important;padding:0!important;background:var(--sda-bg-base,#0f1218);color:var(--sda-text-primary,#fff)}
 [data-view="navigation-drive"][hidden]{display:none!important}
-#ndv-root{width:100%;height:100%;min-width:0;min-height:0;display:flex;flex-direction:column;box-sizing:border-box;padding:8px;gap:7px;overflow:hidden}
+#ndv-root{width:100%;height:100%;min-width:0;min-height:0;display:flex;flex-direction:column;box-sizing:border-box;padding:8px;gap:7px;overflow:hidden auto;overscroll-behavior:contain}
 #ndv-search-row{display:flex;gap:7px;flex:0 0 auto}
 #ndv-search-box{position:relative;display:flex;align-items:center;flex:1;min-width:0;height:44px;border:1px solid var(--sda-hairline,rgba(255,255,255,.12));border-radius:14px;background:var(--sda-bg-elevated,#191e27);overflow:hidden}
 #ndv-search-box>span{margin-left:12px;font-size:21px;opacity:.7}
@@ -312,7 +312,7 @@ function injectCss() {
 .ndv-btn{height:44px;padding:0 16px;border:0;border-radius:14px;background:#16a34a;color:#fff;font-weight:800}
 #ndv-suggestions{display:none;max-height:220px;overflow:auto;flex:0 0 auto;border:1px solid var(--sda-hairline,rgba(255,255,255,.12));border-radius:13px;background:var(--sda-bg-elevated,#191e27);box-shadow:0 12px 30px #0005}
 #ndv-suggestions .ndv-sug{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;padding:12px;text-align:left;border:0;border-bottom:1px solid var(--sda-hairline,rgba(255,255,255,.08));background:none;color:inherit;font-size:13px}
-#ndv-map-wrap{position:relative;flex:1 1 0;min-width:0;min-height:160px;overflow:hidden;border-radius:18px;border:1px solid var(--sda-hairline,rgba(255,255,255,.12));background:#1b2028}
+#ndv-map-wrap{position:relative;flex:1 0 0;min-width:0;min-height:270px;overflow:hidden;border-radius:18px;border:1px solid var(--sda-hairline,rgba(255,255,255,.12));background:#1b2028}
 #ndv-map{position:absolute;inset:0;width:100%;height:100%}
 #ndv-loading{position:absolute;inset:0;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;background:#080c12dd;color:#fff}
 #ndv-loading.hidden{display:none}
@@ -427,6 +427,8 @@ function injectCss() {
 #ndv-start-btn{flex:1;padding:12px;border:0;border-radius:13px;background:#16a34a;color:#fff;font-size:14px;font-weight:900}
 #ndv-google-btn{padding:12px;border:0;border-radius:13px;background:#1a73e8;color:#fff;font-size:13px;font-weight:800}
 #ndv-cancel-btn{padding:12px 14px;border:0;border-radius:13px;background:#ff5a5f22;color:#ff5a5f;font-weight:800}
+/* Rota hazırken o an gerekmeyen kutular (hız/limit zaten haritada) yer kaplamaz, Başlat hep görünür. */
+#ndv-root.ndv-route-ready:not(.ndv-fullscreen) :is(#ndv-stats,#ndv-shortcuts,#ndv-fav-row,#ndv-set-favorites){display:none!important}
 #ndv-msg{margin:0;text-align:center;font-size:10px;color:#8992a3}
 .ndv-car{pointer-events:none;will-change:transform;z-index:3}
 .ndv-sign{width:30px;height:30px;border-radius:50%;background:#fff;border:3.5px solid #e02020;color:#111;display:flex;align-items:center;justify-content:center;font:900 12px/1 system-ui,sans-serif;box-shadow:0 1px 4px #0006}
@@ -461,7 +463,6 @@ function injectCss() {
 #ndv-root:not(.ndv-fullscreen)>#ndv-action-row{order:-1;flex-wrap:wrap}
 #ndv-root:not(.ndv-fullscreen) #ndv-start-btn{flex:1 0 100%}
 #ndv-root:not(.ndv-fullscreen) :is(#ndv-google-btn,#ndv-cancel-btn){flex:1 1 auto;padding:9px 8px}
-#ndv-root.ndv-route-ready:not(.ndv-fullscreen) :is(#ndv-stats,#ndv-shortcuts,#ndv-fav-row){display:none!important}
 #ndv-turn-card{top:78px}
 #ndv-root.ndv-fullscreen #ndv-trip.on{position:absolute;z-index:14;left:calc(max(10px,env(safe-area-inset-left)));bottom:max(10px,env(safe-area-inset-bottom));padding:8px 16px;gap:18px;border-radius:15px;background:#0e1118eb}
 #ndv-trip strong{font-size:23px}
@@ -774,12 +775,19 @@ function initMap(lat, lon) {
     zoom: 16,
     pitch: 0,
     maxPitch: 70,
-    attributionControl: { compact: true },
+    attributionControl: false,
     fadeDuration: 0,
     dragRotate: true,
     pitchWithRotate: false,
   });
   S.map.touchZoomRotate.enableRotation();
+  // Kaynak bilgisi solda (i) düğmesinde durur; açık başlayıp haritayı ve düğmeleri örtmesin.
+  S.map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-left');
+  S.map.once('idle', () => {
+    const attribution = container.querySelector('.maplibregl-ctrl-attrib');
+    attribution?.classList.remove('maplibregl-compact-show');
+    attribution?.removeAttribute('open');
+  });
   // Kitaplık, harita "duruyor" sanırsa uydu/karo görüntüsünü tam piksele yuvarlar. Takip kamerası her karede jumpTo ile
   // sürüldüğünden hep duruyor sayılıyordu: görüntü, yuvarlanmayan yol ve rotaya göre titriyordu.
   S.userMoving = S.map.isMoving.bind(S.map);
@@ -1789,7 +1797,7 @@ function addStop(item, pass = false) {
   if (S.stops.length >= 8) { banner('En fazla 8 durak eklenebilir.', 3000); return; }
   S.stops.push({ lat: item.lat, lon: item.lon, label, pass });
   renderStops();
-  show('ndv-suggestions', 'none');
+  closeSuggestions();
   if (S.dest) { banner(pass ? `"${label}" noktasından geçilecek. Rota yenileniyor…` : `"${label}" durak olarak eklendi. Rota yenileniyor…`, 2500); void routeTo(S.dest); }
   else banner(pass ? `"${label}" geçiş noktası eklendi. Şimdi varış noktasını seç.` : `"${label}" durak olarak eklendi. Şimdi varış noktasını seç.`, 4000);
 }
@@ -1825,7 +1833,7 @@ function fitRouteInView(duration) {
   S.coords.forEach(([lat, lon]) => bounds.extend([lon, lat]));
   const pos = S.lastPos || getLastPosition();
   if (pos) bounds.extend([pos.longitude, pos.latitude]);
-  S.map.fitBounds(bounds, { padding: { top: 120, bottom: 50, left: 50, right: 80 }, duration, maxZoom: 16 });
+  S.map.fitBounds(bounds, { padding: { top: 120, bottom: 50, left: 50, right: 125 }, duration, maxZoom: 16 });
 }
 
 /**
@@ -1856,6 +1864,7 @@ function freshPosition(maxAgeMs = 20000, waitMs = 4000) {
 }
 
 async function routeTo(dest, { optimize = false } = {}) {
+  closeSuggestions();
   S.pendingFavorite = null;
   const stalePos = !S.lastPos || Date.now() - (S.lastPos.timestamp ?? 0) > 20000;
   if (stalePos) msg('Güncel konum alınıyor…');
@@ -2219,11 +2228,18 @@ async function resolveItem(x) {
 async function chooseDestination(picked) {
   const label = picked.title || String(picked.label || '').split(',')[0];
   el('ndv-input').value = label;
-  show('ndv-suggestions', 'none');
+  closeSuggestions();
   const x = await resolveItem(picked);
   if (!x) return;
   saveRecent(x);
   await routeTo({ lat: x.lat, lon: x.lon, label: [x.title, x.subtitle].filter(Boolean).join(', ').split(',').slice(0, 3).join(', ') || label });
+}
+
+/** Öneri listesini kapatır ve süren aramayı geçersiz kılar: geç gelen sonuç listeyi yeniden açamaz. */
+function closeSuggestions() {
+  S.searchSeq += 1;
+  clearTimeout(S.searchTimer);
+  show('ndv-suggestions', 'none');
 }
 
 /** Öneri kutusunu çizer: isteğe bağlı kategori düğmeleri + sonuç satırları (ad, ek bilgi, uzaklık). */
@@ -2277,13 +2293,17 @@ function fuelSubtitle(station) {
 async function searchCategory(category) {
   const pos = S.lastPos || getLastPosition();
   if (!pos) { msg('Konum alınamadı; yakındaki yerler için konumun gerekiyor.'); return; }
+  S.searchSeq += 1;
+  const seq = S.searchSeq;
   renderSuggestions([], { chips: true, heading: 'Yakındakiler aranıyor…' });
   try {
     const found = await findNearbyPlaces(category, pos.latitude, pos.longitude, 8000);
+    if (seq !== S.searchSeq) return;
     const items = found.slice(0, 8).map((p) => ({ title: p.name, subtitle: category === 'fuel' ? fuelSubtitle(p) : p.brand && p.brand !== p.name ? p.brand : '', lat: p.lat, lon: p.lon, distanceKm: p.distanceKm, source: p.source }));
     renderSuggestions(items, { chips: true, heading: items.length ? 'Yakındakiler (en yakın önce)' : 'Yakında sonuç bulunamadı' });
   } catch (error) {
     logWarn('navigation', 'Kategori araması başarısız', error);
+    if (seq !== S.searchSeq) return;
     renderSuggestions([], { chips: true, heading: 'Arama şu an yapılamadı' });
   }
 }

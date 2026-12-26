@@ -173,11 +173,14 @@ export async function getDrivingRoute(from, to, options = {}) {
 
 /** En yakın yol: en hızlıdan bu orandan fazla yavaş olmayan rotaların en kısası öne alınır. */
 const NEAREST_MAX_SLOWER = 1.05;
+/** Daha yavaş rota ancak en az bu kadar (km) kısaysa öne geçer. */
+const NEAREST_MIN_GAIN_KM = 0.5;
 const MAX_CHOICES = 3;
 
 function nearestFirst(routes) {
-  const fastest = Math.min(...routes.map((r) => r.durationMinutes));
-  const best = routes.filter((r) => r.durationMinutes <= fastest * NEAREST_MAX_SLOWER + 1).reduce((a, b) => (b.distanceKm < a.distanceKm - 0.1 ? b : a));
+  const fastest = routes.reduce((a, b) => (b.durationMinutes < a.durationMinutes ? b : a));
+  const shortest = routes.filter((r) => r.durationMinutes <= fastest.durationMinutes * NEAREST_MAX_SLOWER + 1).reduce((a, b) => (b.distanceKm < a.distanceKm ? b : a));
+  const best = fastest.distanceKm - shortest.distanceKm >= NEAREST_MIN_GAIN_KM ? shortest : fastest;
   return [best, ...routes.filter((r) => r !== best)];
 }
 
