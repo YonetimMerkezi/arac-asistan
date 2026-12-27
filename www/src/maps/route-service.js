@@ -155,11 +155,14 @@ export async function getDrivingRoute(from, to, options = {}) {
     if (!parsedRoutes?.length) parsedRoutes = await osrmEarly;
     if (!parsedRoutes?.length) return null;
     // Durak varken rota bölümleri durağı atlayabileceğinden birleştirme yapılmaz.
-    if (parsedRoutes[0].source && !via.length) {
+    // Google rotasına dokunulmaz (yol ağı günceldir, Google Haritalar'la aynı kalsın): OpenStreetMap ile ekleme ve
+    // "en yakın" sıralaması yalnızca diğer kaynaklarda uygulanır.
+    const fromGoogle = parsedRoutes[0].source === 'google';
+    if (parsedRoutes[0].source && !fromGoogle && !via.length) {
       const osm = await Promise.race([osrmEarly, new Promise((resolve) => setTimeout(() => resolve(null), fast ? 2500 : 6000))]).catch(() => null);
       if (osm?.length) parsedRoutes = fast ? [shortenWithOsm(parsedRoutes[0], osm[0]).route] : mergeSources(parsedRoutes, osm);
     }
-    if (!fast) parsedRoutes = nearestFirst(parsedRoutes);
+    if (!fast && !fromGoogle) parsedRoutes = nearestFirst(parsedRoutes);
 
     if (options.cache !== false) {
       await saveRouteCache({ lat: to.lat, lon: to.lon, label: options.destinationLabel ?? '' }, parsedRoutes[0]);

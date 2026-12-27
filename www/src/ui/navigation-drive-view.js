@@ -37,6 +37,7 @@ import { getVehicleMarker, onVehicleMarkerChange } from '../core/vehicle-marker-
 import { drawVehicle } from '../maps/vehicle-3d.js';
 import { setNavFullscreen, onNavFullscreenChange } from '../core/nav-fullscreen-state.js';
 import { OFFLINE_PROTOCOL } from '../maps/osm-tiles.js';
+import { applyNightColors, forgetDayColors, isNightAt } from '../maps/night-style.js';
 import { OFFLINE_STYLE_URL, RASTER_STYLE, STYLE_URL, loadOffline } from '../maps/offline-vector-map.js';
 import { isDownloadedAt, listRegions } from '../maps/offline-region-store.js';
 import { openOfflineRegionPanel } from './offline-region-panel.js';
@@ -120,6 +121,7 @@ const S = {
   routeDrawnAt: 0,
   routeDrawnProgress: -1,
   trafficOn: (() => { try { return localStorage.getItem('sda.nav.traffic') === '1'; } catch { return false; } })(),
+  nightMode: (() => { try { return localStorage.getItem('sda.nav.night') || 'auto'; } catch { return 'auto'; } })(),
   satellite: (() => { try { return localStorage.getItem('sda.nav.sat') === '1'; } catch { return false; } })(),
   alts: [],
   altIdx: 0,
@@ -265,6 +267,7 @@ function ensureLayout() {
       <div id="ndv-banner" style="display:none"></div>
       <div id="ndv-pin-card" style="display:none"></div>
       <button id="ndv-base-btn" type="button" aria-label="Harita kaynağı">🗺</button>
+      <button id="ndv-night-btn" type="button" aria-label="Gece görünümü">🌓</button>
       <button id="ndv-traffic-btn" type="button" aria-label="Trafik yoğunluğu">🚦</button>
       <button id="ndv-fuel-btn" type="button" aria-label="Benzinlikler">⛽</button>
       <button id="ndv-add-station-btn" type="button" aria-label="İstasyon ekle" aria-pressed="false" style="display:none">＋</button>
@@ -338,7 +341,7 @@ function injectCss() {
 #ndv-gear-badge:is(.up,.down) small{color:inherit;font-size:21px;font-weight:900}
 @keyframes ndvgear{0%{background:var(--gear);border-color:#fff;color:var(--gear-ink)}50%{background:#0e1118;border-color:var(--gear);color:#fff}}
 #ndv-camera-badge{display:none;position:absolute;right:10px;bottom:120px;z-index:10;background:#dc2626e8;color:#fff;padding:7px 11px;border-radius:10px;font-size:12px;font-weight:800}
-#ndv-follow-btn,#ndv-voice-btn,#ndv-sat-btn,#ndv-fuel-btn,#ndv-traffic-btn,#ndv-base-btn{position:absolute;right:10px;z-index:15;width:46px;height:46px;border:0;border-radius:50%;background:#0e1118eb;color:#fff;font-size:21px}
+#ndv-night-btn,#ndv-follow-btn,#ndv-voice-btn,#ndv-sat-btn,#ndv-fuel-btn,#ndv-traffic-btn,#ndv-base-btn{position:absolute;right:10px;z-index:15;width:46px;height:46px;border:0;border-radius:50%;background:#0e1118eb;color:#fff;font-size:21px}
 #ndv-follow-btn{bottom:10px}
 #ndv-root .ndv-mic{position:absolute;right:64px;bottom:10px;z-index:15;width:46px;height:46px;background:#0e1118eb;color:#fff}
 #ndv-root:not(.ndv-fullscreen) .ndv-mic{right:100px;bottom:8px;width:40px;height:40px}
@@ -349,12 +352,13 @@ function injectCss() {
 #ndv-fuel-btn{bottom:172px;font-size:18px}
 #ndv-traffic-btn{bottom:226px;font-size:18px}
 #ndv-base-btn{bottom:280px;font-size:18px}
+#ndv-root #ndv-night-btn{right:64px;bottom:64px;font-size:18px}
 #ndv-root:not(.ndv-fullscreen) :is(#ndv-expand-btn,#ndv-offline-btn){position:absolute;bottom:146px;z-index:15;width:40px;height:40px;padding:0;border:0;border-radius:50%;background:#0e1118eb;color:#fff;font-size:18px}
 #ndv-root:not(.ndv-fullscreen) #ndv-expand-btn{right:8px}
 #ndv-root:not(.ndv-fullscreen) #ndv-offline-btn{right:54px}
 #ndv-root.ndv-fullscreen :is(#ndv-expand-btn,#ndv-offline-btn),#ndv-mini :is(#ndv-expand-btn,#ndv-offline-btn){display:none}
 #ndv-base-btn.active{outline:3px solid #FFD54A}
-#ndv-root:not(.ndv-fullscreen) :is(#ndv-follow-btn,#ndv-voice-btn,#ndv-sat-btn,#ndv-fuel-btn,#ndv-traffic-btn,#ndv-base-btn){width:40px;height:40px;font-size:16px}
+#ndv-root:not(.ndv-fullscreen) :is(#ndv-night-btn,#ndv-follow-btn,#ndv-voice-btn,#ndv-sat-btn,#ndv-fuel-btn,#ndv-traffic-btn,#ndv-base-btn){width:40px;height:40px;font-size:16px}
 #ndv-root:not(.ndv-fullscreen) #ndv-follow-btn{bottom:8px;right:8px}
 #ndv-root:not(.ndv-fullscreen) #ndv-voice-btn{bottom:54px;right:8px}
 #ndv-root:not(.ndv-fullscreen) #ndv-sat-btn{bottom:100px;right:8px}
@@ -364,7 +368,8 @@ function injectCss() {
 /* Yalnızca benzinlikler açıkken, ⛽ düğmesinin solunda. */
 #ndv-add-station-btn{position:absolute;right:62px;bottom:175px;z-index:15;width:40px;height:40px;padding:0;border:0;border-radius:50%;background:#0e1118eb;color:#FFD54A;font-size:22px;font-weight:900;line-height:1}
 #ndv-add-station-btn.active{background:#FFD54A;color:#1c1500}
-#ndv-root:not(.ndv-fullscreen) #ndv-add-station-btn{right:100px;bottom:8px}
+#ndv-root:not(.ndv-fullscreen) #ndv-night-btn{right:100px;bottom:54px}
+#ndv-root:not(.ndv-fullscreen) #ndv-add-station-btn{right:146px;bottom:8px}
 #ndv-traffic-btn.active{outline:3px solid #22c55e}
 #ndv-lanes{display:none;position:absolute;left:0;top:calc(100% + 6px);gap:5px;z-index:12}
 #ndv-lanes .ln{min-width:34px;height:40px;padding:0 5px;border-radius:9px;background:#0e1118f2;color:#8992a3;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:900;border:2px solid transparent}
@@ -663,6 +668,27 @@ function applyMapType() {
   applyTraffic();
   if (map.getLayer('sat-layer')) map.setLayoutProperty('sat-layer', 'visibility', satellite ? 'visible' : 'none');
   el('ndv-sat-btn')?.classList.toggle('active', S.satellite);
+  applyNight();
+}
+
+const NIGHT_MODES = { auto: ['🌓', 'Harita rengi: otomatik (güneşe göre)'], night: ['🌙', 'Harita rengi: gece'], day: ['☀️', 'Harita rengi: gündüz'] };
+
+/** Gece görünümü: seçime göre ya da otomatik modda bulunulan yerde güneş battıysa. */
+function applyNight() {
+  const button = el('ndv-night-btn');
+  if (button) button.textContent = (NIGHT_MODES[S.nightMode] ?? NIGHT_MODES.auto)[0];
+  if (!S.map || !S.ready) return;
+  const pos = S.lastPos ?? getLastPosition() ?? getStoredPosition();
+  const lat = pos?.latitude ?? pos?.lat ?? 39;
+  const lon = pos?.longitude ?? pos?.lon ?? 35;
+  applyNightColors(S.map, S.nightMode === 'night' || (S.nightMode !== 'day' && isNightAt(lat, lon)));
+}
+
+function toggleNightMode() {
+  S.nightMode = { auto: 'night', night: 'day', day: 'auto' }[S.nightMode] ?? 'auto';
+  try { localStorage.setItem('sda.nav.night', S.nightMode); } catch { /* önemsiz */ }
+  applyNight();
+  banner(NIGHT_MODES[S.nightMode][1], 2500);
 }
 
 const OWN_LAYERS = ['sat-layer', 'alt-routes-line', 'route-casing', 'route-line', 'route-traffic-line', 'traffic-flow-layer'];
@@ -801,7 +827,7 @@ function initMap(lat, lon) {
 
   const hideLoading = () => el('ndv-loading')?.classList.add('hidden');
   S.map.on('load', () => { S.ready = true; addRouteLayers(); applyMapType(); hideLoading(); refreshFavorites(); });
-  S.map.on('style.load', () => { S.poiFilters = null; S.satHidden.clear(); hideEditedFuelIcons(); addRouteLayers(); applyMapType(); restoreOverlays(); });
+  S.map.on('style.load', () => { forgetDayColors(S.map); S.poiFilters = null; S.satHidden.clear(); hideEditedFuelIcons(); addRouteLayers(); applyMapType(); restoreOverlays(); });
   S.map.on('error', (event) => {
     const status = event?.error?.status;
     if (event?.sourceId === 'gmap') { onGoogleTileError(status); return; }
@@ -2472,6 +2498,7 @@ function bindEvents() {
   el('ndv-sat-btn')?.addEventListener('click', toggleSatellite);
   el('ndv-traffic-btn')?.addEventListener('click', toggleTraffic);
   el('ndv-base-btn')?.addEventListener('click', toggleBaseMap);
+  el('ndv-night-btn')?.addEventListener('click', toggleNightMode);
   el('ndv-base-btn')?.classList.toggle('active', getPreferredMapBase() !== 'osm');
   el('ndv-fuel-btn')?.addEventListener('click', toggleFuel);
   el('ndv-add-station-btn')?.addEventListener('click', () => setAddMode(!S.addMode));
@@ -2537,6 +2564,10 @@ export async function initNavigationDriveView() {
   S.camOff?.();
   S.camOff = onCamerasUpdate(drawCameras);
   if (getCachedCameras().length) drawCameras(getCachedCameras());
+
+  clearInterval(S.nightTimer);
+  S.nightTimer = setInterval(applyNight, 60000); // güneş batınca/doğunca kendiliğinden değişir
+  applyNight();
 
   clearInterval(S.routeTrafficTimer);
   S.routeTrafficTimer = setInterval(() => void refreshRouteTraffic(), 15000); // süresi dolduysa yeniler
