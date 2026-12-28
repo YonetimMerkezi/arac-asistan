@@ -348,6 +348,8 @@ function handlePosition(position) {
     altitude: typeof altitude === 'number' && !Number.isNaN(altitude) ? altitude : null,
     timestamp: now,
     fixTime,
+    // Cihazın ölçüm anı: konumlar gecikip toplu gelse bile yol hesabı doğru kalsın.
+    measuredAt: Number.isFinite(rawFixTime) ? Math.min(rawFixTime, now) : now,
   };
 
   for (const listener of listeners) {

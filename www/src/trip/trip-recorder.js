@@ -10,7 +10,7 @@
 
 import { onStateChange as onBluetoothStateChange } from '../bluetooth/bluetooth-manager.js';
 import { onPosition } from '../core/gps-tracker.js';
-import { setTripTracking } from '../core/background-service.js';
+import { setTripTracking, drainTripFixes } from '../core/background-service.js';
 import { getLivePidValue, onLiveDataChange } from '../core/vehicle-live-data-store.js';
 import { queryPid } from '../obd/elm327.js';
 import { completeTripRoute } from './trip-gap-filler.js';
@@ -38,6 +38,10 @@ const MAX_PLAUSIBLE_KMH = 220;
 const POSITION_GAP_MS = 15000;
 /** Araç bu kadar süre hiç hareket etmezse (park, adaptör takılı) arka planda konum bırakılır. */
 const IDLE_RELEASE_MS = 15 * 60 * 1000;
+/** WebView'e bu süre konum gelmediyse önce Android servisinde birikenler işlenir. */
+const DRAIN_AFTER_MS = 5000;
+/** Servisten gelen, doğruluğu bundan kötü (m) konumlar kullanılmaz. */
+const MAX_FIX_ACCURACY_M = 60;
 
 /**
  * @typedef {Object} ActiveTripState
@@ -117,6 +121,9 @@ function startTrip() {
     obdAt: 0,
     movedAt: Date.now(),
     lastPointAt: 0,
+    lastFixAt: 0,
+    draining: null,
+    queued: [],
     gap: null,
     pendingPoints: [],
     persistencePromise: null,
@@ -127,6 +134,7 @@ function startTrip() {
   void setTripTracking(true);
   startFuelSampling();
   checkpointTimer = setInterval(checkpoint, CHECKPOINT_MS);
+  document.addEventListener('visibilitychange', drainWhenVisible);
   logInfo('trip-recorder', 'Aday yolculuk başladı; 50 m hareket bekleniyor.');
 }
 
@@ -175,7 +183,23 @@ function summaryOf(state, endedAt) {
   };
 }
 
+function drainWhenVisible() {
+  if (document.visibilityState === 'visible' && active) void drain(active);
+}
+
+/** Servisteki konumları, bu arada gelenlerle birlikte ölçüm sırasına göre işler. */
+function drain(state) {
+  state.draining ??= drainTripFixes().then((fixes) => {
+    const usable = fixes.filter((f) => f.measuredAt >= state.startedAt && f.accuracy <= MAX_FIX_ACCURACY_M);
+    const all = [...usable, ...state.queued.splice(0)].sort((a, b) => a.measuredAt - b.measuredAt);
+    for (const fix of all) processFix(state, fix);
+    state.draining = null;
+  });
+  return state.draining;
+}
+
 function checkpoint() {
+  if (active) void drain(active);
   if (active && Date.now() - active.movedAt > IDLE_RELEASE_MS) void setTripTracking(false);
   if (!active || active.tripId == null || active.gap) return;
   updateTripSummary(active.tripId, summaryOf(active, Date.now())).catch((error) => {
@@ -211,6 +235,7 @@ async function stopTrip() {
   active = null;
   clearTimeout(gapTimer);
   clearInterval(checkpointTimer);
+  document.removeEventListener('visibilitychange', drainWhenVisible);
   const endedAt = finished.gap?.at ?? Date.now();
   if (finished.gap) {
     // Araç durdu, telefon belki yürüyerek taşındı: kopmadan sonrası yolculuğa sayılmaz.
@@ -225,6 +250,7 @@ async function stopTrip() {
   unsubscribeSpeed = null;
   void setTripTracking(false);
   stopFuelSampling();
+  if (!finished.gap) await drain(finished);
 
   // Araç 50 m bile gitmediyse DB'de hiçbir satır oluşturulmaz.
   if (finished.distanceKm < MIN_SAVE_DISTANCE_KM) {
@@ -253,8 +279,22 @@ async function stopTrip() {
 function handleTripPosition(position) {
   if (!active) return;
   const state = active;
+  const measuredAt = position.measuredAt ?? position.timestamp;
+  const fix = { ...position, measuredAt };
+  if (state.draining) { state.queued.push(fix); return; }
+  if (state.lastFixAt && measuredAt - state.lastFixAt > DRAIN_AFTER_MS) {
+    state.queued.push(fix);
+    void drain(state);
+    return;
+  }
+  processFix(state, fix);
+}
+
+function processFix(state, position) {
   const { latitude, longitude, speedKmh } = position;
-  const now = position.timestamp;
+  const now = position.measuredAt;
+  if (now <= state.lastFixAt) return; // aynı ölçüm servisten ve WebView'den ayrı ayrı gelebilir
+  state.lastFixAt = now;
   addDistance(state, position, now);
   state.maxSpeedKmh = Math.max(state.maxSpeedKmh, speedKmh || 0);
 
@@ -284,7 +324,8 @@ function addDistance(state, position, now) {
   if (!state.anchor) { setAnchor(); return; }
 
   const gapMs = now - state.anchor.at;
-  if (gapMs < POSITION_GAP_MS && position.speedSource === 'obd' && position.speedKmh === 0) { setAnchor(); return; }
+  // Araç hızı "şu an"a aittir: gecikmiş konumlarda kullanılmaz (şu an duruyor olmak o anki yolu silmesin).
+  if (gapMs < POSITION_GAP_MS && Date.now() - now < 5000 && position.speedSource === 'obd' && position.speedKmh === 0) { setAnchor(); return; }
 
   const stepKm = haversineDistanceKm(state.anchor.lat, state.anchor.lng, here.lat, here.lng);
   const slow = (position.speedKmh || 0) < 3;
@@ -301,7 +342,7 @@ function addDistance(state, position, now) {
 
 function markMoving(state) {
   state.movedAt = Date.now();
-  if (!state.gap) void setTripTracking(true);
+  if (!state.gap && state === active) void setTripTracking(true);
 }
 
 /** Aracın hızından yol: konum kesikken mesafe bununla doğru kalır. */

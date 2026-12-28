@@ -145,6 +145,21 @@ export async function setTripTracking(active) {
   await sendTripTracking();
 }
 
+/**
+ * Android servisinin yolculuk sırasında biriktirdiği konumları alır (ve serviste siler).
+ * @returns {Promise<{latitude: number, longitude: number, accuracy: number, speedKmh: number, speedSource: 'gps', measuredAt: number}[]>}
+ */
+export async function drainTripFixes() {
+  try {
+    const { fixes } = await BackgroundService.drainTripFixes();
+    return (fixes ?? []).map(([latitude, longitude, accuracy, speed, measuredAt]) => ({
+      latitude, longitude, accuracy, speedKmh: speed > 0 ? speed * 3.6 : 0, speedSource: 'gps', measuredAt,
+    }));
+  } catch {
+    return [];
+  }
+}
+
 async function sendTripTracking() {
   try {
     await BackgroundService.setTripTracking({ active: tripTracking });

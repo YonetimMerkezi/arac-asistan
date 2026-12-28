@@ -2,6 +2,7 @@ package com.sedat.smartdriveai
 
 import android.content.Intent
 import android.os.Build
+import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
@@ -116,6 +117,19 @@ class BackgroundServicePlugin : Plugin() {
     fun setTripTracking(call: PluginCall) {
         setTripState(call.getBoolean("active") ?: false)
         call.resolve()
+    }
+
+    @PluginMethod
+    fun drainTripFixes(call: PluginCall) {
+        val fixes = JSArray()
+        SmartDriveForegroundService.drainTripFixes().forEach { fix ->
+            val row = JSArray()
+            fix.forEach { row.put(it) }
+            fixes.put(row)
+        }
+        val result = JSObject()
+        result.put("fixes", fixes)
+        call.resolve(result)
     }
 
     private fun setTripState(active: Boolean) {

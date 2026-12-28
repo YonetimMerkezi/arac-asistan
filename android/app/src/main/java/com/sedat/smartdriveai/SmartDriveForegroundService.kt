@@ -10,10 +10,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
@@ -63,6 +67,17 @@ class SmartDriveForegroundService : Service() {
         const val VEHICLE_CHANNEL_ID = "smart_drive_ai_vehicle"
         const val VEHICLE_NOTIFICATION_ID = 1002
 
+        /** Yolculuk konumları: WebView arka planda konumu geç alsa ya da alamasa da burada birikir. */
+        private val tripFixes = ArrayDeque<DoubleArray>()
+        private const val MAX_TRIP_FIXES = 30000
+
+        /** Biriken konumları verir ve siler: [enlem, boylam, doğruluk (m), hız (m/sn, yoksa -1), zaman (ms)]. */
+        fun drainTripFixes(): List<DoubleArray> = synchronized(tripFixes) {
+            val out = tripFixes.toList()
+            tripFixes.clear()
+            out
+        }
+
         /** Bildirimdeki "Kapat" düğmesinin PendingIntent'i: uygulamayı tamamen kapatır. */
         fun quitPendingIntent(context: Context): PendingIntent {
             val intent = Intent(context, SmartDriveForegroundService::class.java).apply { action = ACTION_QUIT }
@@ -101,6 +116,43 @@ class SmartDriveForegroundService : Service() {
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var tripListening = false
+
+    private val tripListener = object : LocationListener {
+        override fun onLocationChanged(location: Location) {
+            synchronized(tripFixes) {
+                if (tripFixes.size >= MAX_TRIP_FIXES) tripFixes.removeFirst()
+                tripFixes.addLast(doubleArrayOf(
+                    location.latitude, location.longitude, location.accuracy.toDouble(),
+                    if (location.hasSpeed()) location.speed.toDouble() else -1.0, location.time.toDouble(),
+                ))
+            }
+        }
+
+        // Eski Android sürümleri bu yöntemleri çağırır; tanımlı olmazsa uygulama çöker.
+        override fun onProviderEnabled(provider: String) {}
+        override fun onProviderDisabled(provider: String) {}
+        @Deprecated("Deprecated in Java")
+        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+    }
+
+    private fun startTripLocation() {
+        if (tripListening) return
+        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return
+        try {
+            val manager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, tripListener, Looper.getMainLooper())
+            tripListening = true
+        } catch (error: Exception) {
+            Log.w("SmartDriveService", "Yolculuk konumu başlatılamadı", error)
+        }
+    }
+
+    private fun stopTripLocation() {
+        if (!tripListening) return
+        (getSystemService(Context.LOCATION_SERVICE) as LocationManager).removeUpdates(tripListener)
+        tripListening = false
+    }
 
     private var vehicleMode = false
     private var navigationMode = false
@@ -127,8 +179,8 @@ class SmartDriveForegroundService : Service() {
             ACTION_NAV_UPDATE -> { navigationText = text ?: navigationText; if (navigationMode) updateNotification() }
             ACTION_NAV_START -> { navigationMode = true; navigationText = text ?: navigationText; enterForeground() }
             ACTION_NAV_STOP -> { navigationMode = false; continueOrStop() }
-            ACTION_TRIP_START -> { tripMode = true; enterForeground() }
-            ACTION_TRIP_STOP -> { tripMode = false; continueOrStop() }
+            ACTION_TRIP_START -> { tripMode = true; enterForeground(); startTripLocation() }
+            ACTION_TRIP_STOP -> { tripMode = false; stopTripLocation(); continueOrStop() }
             ACTION_VEHICLE_STOP -> { vehicleMode = false; continueOrStop() }
             else -> { vehicleMode = true; vehicleText = text ?: vehicleText; enterForeground() }
         }
@@ -191,6 +243,7 @@ class SmartDriveForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        stopTripLocation()
         releaseWakeLock()
         super.onDestroy()
     }
