@@ -21,6 +21,7 @@ import { SPEED_BANDS, speedGradientCss, SPEED_STOPS } from '../trip/speed-colors
 import { drawSpeedRoute } from '../trip/route-layer.js';
 import { movingSeconds } from '../trip/trip-stats.js';
 import { mountLiveTrip, unmountLiveTrip } from './trip-live.js';
+import { mountTripReplay } from './trip-replay.js';
 import { completeTripRoute, completeOldTrips } from '../trip/trip-gap-filler.js';
 import { navigateTo, onViewChange } from '../core/view-router.js';
 
@@ -232,6 +233,7 @@ async function renderDetail(tripId) {
     </div>
     ${points.length > 1 ? `
     <div data-trip-map class="sg-map"></div>
+    <div data-trip-replay></div>
     <div class="sg-legend">
       ${speedScaleMarkup()}
       ${points.some((p) => p.estimated) ? '<span style="flex-basis:100%;">Kesik çizgi: konum alınamadı, kara yolundan tamamlandı.</span>' : ''}
@@ -258,10 +260,12 @@ async function renderDetail(tripId) {
   }
 
   const mapEl = container.querySelector('[data-trip-map]');
-  if (mapEl && points.length > 1) void renderTripRouteMap(mapEl, points).catch((error) => logError('trip-view', 'Rota haritası çizilemedi', error));
+  if (mapEl && points.length > 1) void renderTripRouteMap(mapEl, points, container.querySelector('[data-trip-replay]')).catch((error) => logError('trip-view', 'Rota haritası çizilemedi', error));
 
   const leave = () => {
     destroyChart?.();
+    stopReplay?.();
+    stopReplay = null;
     if (tripMap) { tripMap.remove(); tripMap = null; }
     renderList();
   };
@@ -323,9 +327,10 @@ function speedShareMarkup(points) {
  * @param {HTMLElement} mapEl
  * @param {import('../data/trip-repository.js').TripPoint[]} points
  */
-async function renderTripRouteMap(mapEl, points) {
+async function renderTripRouteMap(mapEl, points, replayHost) {
   const [{ default: L }, { offlineTileLayer }] = await Promise.all([import('leaflet'), import('../maps/offline-tile-layer.js')]);
   if (!mapEl.isConnected) return; // bu arada listeye dönüldü
+  stopReplay?.();
   if (tripMap) { tripMap.remove(); tripMap = null; }
 
   tripMap = L.map(mapEl, { zoomControl: true });
@@ -357,8 +362,12 @@ async function renderTripRouteMap(mapEl, points) {
 
   const bounds = L.latLngBounds(points.map((p) => [p.latitude, p.longitude]));
   tripMap.fitBounds(bounds, { padding: [24, 24] });
+  stopReplay = mountTripReplay(replayHost, L, tripMap, points);
   setTimeout(() => tripMap?.invalidateSize(), 150);
 }
+
+/** @type {(() => void)|null} Açık canlandırmayı durdurur. */
+let stopReplay = null;
 
 /** Grafikte dokunulan anın haritadaki yeri. */
 let cursor = null;

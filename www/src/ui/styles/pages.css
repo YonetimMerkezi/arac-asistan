@@ -100,6 +100,13 @@
 .sg-scale div span:first-child { transform: none; }
 .sg-scale div span:last-child { transform: translateX(-100%); }
 .sg-scale small { display: block; text-align: right; }
+.sg-replay { display: grid; grid-template-columns: 42px 1fr; gap: 6px 10px; align-items: center; margin-top: 10px; }
+.sg-replay input[type=range] { width: 100%; accent-color: var(--sda-accent); }
+.sg-replay p { grid-column: 1 / -1; margin: 0; font: 600 0.85rem var(--sda-font-body); color: var(--sda-text-primary); text-align: center; }
+.sg-replay [data-replay=rates] { grid-column: 1 / -1; display: flex; gap: 8px; }
+.sg-replay [data-rate] { flex: 1; min-height: 38px; border: 0; border-radius: 10px; background: var(--sda-bg-elevated-hover); color: var(--sda-text-muted); font: 700 0.85rem var(--sda-font-body); }
+.sg-replay [data-rate][aria-pressed] { background: var(--sda-accent); color: var(--sg-on-accent); }
+.sg-replay-car { background: none; border: 0; }
 .sg-live-map { height: 260px; margin-top: 12px; }
 .sg-share { display: flex; height: 14px; border-radius: 7px; overflow: hidden; gap: 2px; }
 .sg-share i { min-width: 3px; }
