@@ -47,6 +47,7 @@ import { preloadLimitsAround, findLimitAt, limitsAlongRoute, defaultLimitForRoad
 import { preloadRoads } from '../maps/road-class.js';
 import { updateSpeedWarning, OVER_TOLERANCE_KMH } from '../maps/speed-warning.js';
 import { getCachedCameras, onCamerasUpdate } from '../maps/speed-camera-service.js';
+import { getOutsideTemp, formatOutsideTemp } from '../core/outside-temp.js';
 import { onGearChange, getGearState, isGearFeatureOn } from '../core/gear-advisor.js';
 import { getLivePidValue, onLiveDataChange } from '../core/vehicle-live-data-store.js';
 import { getLatestLitersPerHour, estimateLitersPer100Km } from '../fuel/instant-consumption.js';
@@ -262,6 +263,7 @@ function ensureLayout() {
         <div id="ndv-speed-card"><strong id="ndv-speed-val">0</strong><span>km/sa</span><small id="ndv-speed-src"></small></div>
         <div id="ndv-limit-badge"><small id="ndv-limit-est"></small><span id="ndv-limit-val">--</span></div>
         <div id="ndv-gear-badge" style="display:none"><strong id="ndv-gear-val">–</strong><small id="ndv-gear-note">vites</small></div>
+        <div id="ndv-temp-badge" style="display:none"></div>
       </div>
       <div id="ndv-camera-badge">● Radar</div>
       <button id="ndv-follow-btn" type="button" aria-label="Konuma dön">◎</button>
@@ -333,6 +335,7 @@ function injectCss() {
 #ndv-limit-val{color:#111;font-weight:900;font-size:19px;line-height:1}
 #ndv-limit-est{position:absolute;top:-6px;right:-4px;font-size:13px;font-weight:900;color:#fff;text-shadow:0 0 3px #000,0 0 3px #000}
 #ndv-gear-badge{min-width:46px;height:50px;padding:0 7px;box-sizing:border-box;border-radius:14px;background:#0e1118eb;border:2px solid #ffffff40;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;white-space:nowrap}
+#ndv-temp-badge{z-index:5;align-self:center;padding:6px 9px;border-radius:11px;background:#0e1118eb;border:2px solid #ffffff40;color:#fff;font-size:13px;font-weight:800;white-space:nowrap;pointer-events:none}
 #ndv-gear-badge strong{font-size:23px;line-height:1;font-weight:900}
 #ndv-gear-badge small{margin-top:2px;font-size:9px;font-weight:800;color:#bbb;line-height:1}
 #ndv-gear-badge:is(.up,.down){min-width:62px;height:62px;border-width:3px;animation:ndvgear .7s steps(1) infinite}
@@ -479,6 +482,7 @@ function injectCss() {
 #ndv-root #ndv-top-info{left:max(10px,env(safe-area-inset-left))}
 /* Dönüş kartına yer kalsın diye vites, hız rozetinin altında. */
 #ndv-root #ndv-gear-badge{position:absolute;top:72px;left:9px}
+#ndv-root #ndv-temp-badge{position:absolute;top:142px;left:9px}
 /* Sağ kenarı ekran ortasındaki yolun soluna kadar gelir: rota çizgisi hiç örtülmez. */
 #ndv-root #ndv-turn-card,#ndv-root.ndv-fullscreen #ndv-turn-card{left:calc(max(10px,env(safe-area-inset-left)) + 136px);right:auto;top:max(10px,env(safe-area-inset-top));width:max-content;box-sizing:border-box;max-width:max(170px,calc(50% - max(10px,env(safe-area-inset-left)) - 136px - 26px));padding:6px 10px;gap:9px;border-radius:13px;background:#0e1118b8;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
 #ndv-root #ndv-turn-arrow{width:36px;height:36px;flex-basis:36px;font-size:23px;border-radius:10px}
@@ -1515,6 +1519,15 @@ function renderLimit(pos) {
 }
 
 /** Vites rozeti: şu anki vites; öneri varsa ok ve hedef vites. Araç verisi yokken gizlenir. */
+/** Araç dış sıcaklığı veriyorsa haritanın solunda gösterilir. */
+function renderTemp() {
+  const badge = el('ndv-temp-badge');
+  if (!badge) return;
+  const temp = getOutsideTemp();
+  badge.style.display = temp === null ? 'none' : 'block';
+  if (temp !== null) badge.textContent = `🌡 ${formatOutsideTemp(temp)}`;
+}
+
 function renderGear({ active, ready, progress, gear, advice }) {
   const badge = el('ndv-gear-badge');
   if (!badge) return;
@@ -2562,6 +2575,8 @@ export async function initNavigationDriveView() {
 
   S.gearOff?.();
   S.gearOff = onGearChange(renderGear);
+  setInterval(renderTemp, 5000);
+  renderTemp();
 
   S.camOff?.();
   S.camOff = onCamerasUpdate(drawCameras);

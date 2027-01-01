@@ -88,6 +88,7 @@ const ADDED_COLUMNS = [
   ['trips', 'road_checked', 'INTEGER'], // boşlukları kara yolundan tamamlandı mı
   ['trip_points', 'estimated', 'INTEGER'], // GPS değil, yoldan tamamlanan nokta
   ['trips', 'moving_s', 'INTEGER'], // molalar hariç süre
+  ['trips', 'outside_temp', 'REAL'], // yolculuk boyunca ortalama dış sıcaklık (°C)
 ];
 
 async function addMissingColumns() {

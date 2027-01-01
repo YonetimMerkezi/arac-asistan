@@ -20,6 +20,7 @@ import { syncReminders } from '../maintenance/maintenance-reminder.js';
 import { readLitersPerHour } from '../fuel/instant-consumption.js';
 import { createTrip, updateTripSummary, addTripPoint, deleteInvalidTrips, recoverUnfinishedTrips, findUnfinishedTrip } from '../data/trip-repository.js';
 import { movingSeconds } from './trip-stats.js';
+import { getOutsideTemp } from '../core/outside-temp.js';
 import { haversineDistanceKm } from './geo-utils.js';
 import { logError, logInfo, logWarn } from '../core/logger.js';
 
@@ -178,6 +179,8 @@ function startTrip() {
     gap: null,
     pendingPoints: [],
     track: [],
+    tempSum: 0,
+    tempCount: 0,
     persistencePromise: null,
   };
   adopt(active);
@@ -235,6 +238,8 @@ function summaryOf(state, endedAt) {
   const movingS = movingSeconds(state.track, state.startedAt, endedAt);
   return {
     moving_s: movingS,
+    // Okunamadıysa (araç vermiyor) eski değer silinmez.
+    ...(state.tempCount ? { outside_temp: Math.round((state.tempSum / state.tempCount) * 10) / 10 } : {}),
     distance_km: round2(state.distanceKm),
     // Ortalama hız molalar hariç hesaplanır.
     avg_speed_kmh: movingS > 0 ? round2(state.distanceKm / (movingS / 3600)) : 0,
@@ -425,6 +430,8 @@ function startFuelSampling() {
     try {
       if (!getLivePidValue('0D')) await queryPid('0D'); // Panel kapalıyken de hız (yol hesabı) sürsün
       const litersPerHour = await readLitersPerHour();
+      const temp = getOutsideTemp();
+      if (temp !== null && active) { active.tempSum += temp; active.tempCount += 1; }
       const now = Date.now();
       // Okuma gecikebilir: sabit aralık değil, gerçekten geçen süre kullanılır (uyku sonrası en çok 15 sn).
       const elapsedMs = Math.min(now - lastSampleAt, 15000);

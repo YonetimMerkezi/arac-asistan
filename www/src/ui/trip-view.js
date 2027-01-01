@@ -22,6 +22,7 @@ import { drawSpeedRoute } from '../trip/route-layer.js';
 import { movingSeconds } from '../trip/trip-stats.js';
 import { mountLiveTrip, unmountLiveTrip } from './trip-live.js';
 import { mountTripReplay } from './trip-replay.js';
+import { formatOutsideTemp } from '../core/outside-temp.js';
 import { completeTripRoute, completeOldTrips } from '../trip/trip-gap-filler.js';
 import { navigateTo, onViewChange } from '../core/view-router.js';
 
@@ -227,6 +228,7 @@ async function renderDetail(tripId) {
         ${fact('Mola', formatDuration(Math.max(0, trip.duration_s - movingS)))}
         ${fact('Ortalama', formatTripSpeed(trip.avg_speed_kmh))}
         ${fact('En yüksek', formatTripSpeed(trip.max_speed_kmh))}
+        ${trip.outside_temp != null ? fact('Dış sıcaklık (ort.)', formatOutsideTemp(trip.outside_temp)) : ''}
         ${trip.fuel_used_l > 0 ? fact('Yakıt', `${trip.fuel_used_l.toFixed(2).replace('.', ',')} L`) : ''}
         ${trip.fuel_cost ? fact('Yakıt maliyeti', `≈ ${trip.fuel_cost.toFixed(0)} ₺`) : ''}
       </div>

@@ -6,6 +6,7 @@
 import { getActiveTripStats, finishTrip } from '../trip/trip-recorder.js';
 import { getLivePidValue } from '../core/vehicle-live-data-store.js';
 import { drawSpeedRoute } from '../trip/route-layer.js';
+import { getOutsideTemp, formatOutsideTemp } from '../core/outside-temp.js';
 import { getUnits } from '../core/units-store.js';
 import { formatDistanceOrSpeed } from '../core/unit-conversion.js';
 import { logWarn } from '../core/logger.js';
@@ -50,7 +51,7 @@ export function mountLiveTrip(host, onEnded) {
       <p class="sg-hero__label" data-live="title">Yolculuk kaydediliyor</p>
       <p class="sg-hero__value" data-live="distance">--</p>
       <div class="sg-facts">
-        ${fact('Sürüş (molasız)', 'moving')}${fact('Toplam (molalı)', 'total')}${fact('Şu an', 'speed')}${fact('Ortalama', 'average')}${fact('En yüksek', 'max')}
+        ${fact('Sürüş (molasız)', 'moving')}${fact('Toplam (molalı)', 'total')}${fact('Şu an', 'speed')}${fact('Ortalama', 'average')}${fact('En yüksek', 'max')}<div class="sg-fact" data-live="temp-box" hidden><span>Dış sıcaklık</span><strong data-live="temp"></strong></div>
       </div>
       <button type="button" class="sg-main sg-soft" data-live="finish" hidden>Yolculuğu bitir</button>
     </div>
@@ -115,6 +116,9 @@ export function mountLiveTrip(host, onEnded) {
     el('speed').textContent = now === null ? '--' : speed(now);
     el('average').textContent = stats.movingS >= 30 ? speed(stats.distanceKm / (stats.movingS / 3600)) : '--';
     el('max').textContent = speed(stats.maxSpeedKmh);
+    const temp = getOutsideTemp();
+    el('temp-box').hidden = temp === null;
+    if (temp !== null) el('temp').textContent = formatOutsideTemp(temp);
     el('finish').hidden = !stats.paused;
     if (stats.track.length > 1 && stats.track.length !== live.drawn) {
       live.drawn = stats.track.length;

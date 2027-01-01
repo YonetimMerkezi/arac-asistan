@@ -49,6 +49,7 @@ export async function generateTripPdfReport(trip, points) {
       ['Toplam süre (molalı)', formatDuration(trip.duration_s)],
       ['Sürüş süresi (molasız)', formatDuration(movingS)],
       ['Mola', formatDuration(Math.max(0, trip.duration_s - movingS))],
+      ...(trip.outside_temp != null ? [['Dış Sıcaklık (ortalama)', `${Math.round(trip.outside_temp)} °C`]] : []),
       ['Mesafe', `${trip.distance_km.toFixed(2)} km`],
       ['Ortalama Hız', `${trip.avg_speed_kmh.toFixed(1)} km/h`],
       ['Maksimum Hız', `${trip.max_speed_kmh.toFixed(1)} km/h`],

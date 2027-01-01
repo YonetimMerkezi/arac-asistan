@@ -29,6 +29,7 @@ export function generateTripExcelReport(trip, points) {
     ['Toplam süre, molalı (saniye)', trip.duration_s],
     ['Sürüş süresi, molasız (saniye)', movingS],
     ['Mola (saniye)', Math.max(0, trip.duration_s - movingS)],
+    ['Dış Sıcaklık, ortalama (°C)', trip.outside_temp ?? ''],
     ['Mesafe (km)', trip.distance_km],
     ['Ortalama Hız (km/h)', trip.avg_speed_kmh],
     ['Maksimum Hız (km/h)', trip.max_speed_kmh],

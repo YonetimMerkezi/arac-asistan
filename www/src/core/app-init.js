@@ -1,4 +1,5 @@
 import { initThemeManager } from './theme-manager.js';
+import { initOutsideTemp } from './outside-temp.js';
 import { initKeepAwake } from './keep-awake.js';
 import { initOwnerName, getOwnerName } from './owner-name-store.js';
 import { initGreetingPreferences } from './greeting-preferences-store.js';
@@ -115,6 +116,7 @@ async function bootstrap() {
     await step('istasyon önbelleği', initFuelStationCache);
     bindConnectionStatusDot();
     bindConnectionStatusToast();
+    await step('dış sıcaklık', initOutsideTemp);
     await step('panel', initDashboardView);
     await step('yolculuk kaydı', initTripRecorder);
     void step('hatırlatmalar', syncReminders);
