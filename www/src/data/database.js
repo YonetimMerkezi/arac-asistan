@@ -87,6 +87,7 @@ const ADDED_COLUMNS = [
   ['fuel_purchases', 'full_tank', 'INTEGER'],
   ['trips', 'road_checked', 'INTEGER'], // boşlukları kara yolundan tamamlandı mı
   ['trip_points', 'estimated', 'INTEGER'], // GPS değil, yoldan tamamlanan nokta
+  ['trips', 'moving_s', 'INTEGER'], // molalar hariç süre
 ];
 
 async function addMissingColumns() {

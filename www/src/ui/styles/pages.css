@@ -93,6 +93,14 @@
 .sg-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 10px 4px 0; font: 500 0.78rem var(--sda-font-body); color: var(--sda-text-muted); }
 .sg-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .sg-legend i { width: 14px; height: 6px; border-radius: 3px; }
+.sg-scale { flex-basis: 100%; }
+.sg-scale i { display: block; width: 100% !important; height: 8px !important; border-radius: 4px; }
+.sg-scale div { position: relative; height: 16px; }
+.sg-scale div span { position: absolute; top: 2px; transform: translateX(-50%); }
+.sg-scale div span:first-child { transform: none; }
+.sg-scale div span:last-child { transform: translateX(-100%); }
+.sg-scale small { display: block; text-align: right; }
+.sg-live-map { height: 260px; margin-top: 12px; }
 .sg-share { display: flex; height: 14px; border-radius: 7px; overflow: hidden; gap: 2px; }
 .sg-share i { min-width: 3px; }
 

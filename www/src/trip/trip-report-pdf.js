@@ -19,13 +19,17 @@ import { useTurkishFont } from '../core/pdf-font.js';
 // metod çağrısı kullanılıyor - bu desen dışa aktarım şekline bağlı olmadığı
 // için bundler farklılıklarına karşı çok daha dayanıklı.
 import 'jspdf-autotable';
+import { renderRouteImage, renderSpeedImage } from './trip-report-images.js';
+import { movingSeconds } from './trip-stats.js';
 
 /**
  * Bir yolculuk için PDF raporu oluşturur.
  * @param {import('../data/trip-repository.js').Trip} trip
- * @returns {Blob} PDF dosyası (Blob olarak; kaydetme işini çağıran taraf yapar).
+ * @param {import('../data/trip-repository.js').TripPoint[]} points
+ * @returns {Promise<Blob>} PDF dosyası (Blob olarak; kaydetme işini çağıran taraf yapar).
  */
-export function generateTripPdfReport(trip) {
+export async function generateTripPdfReport(trip, points) {
+  const movingS = trip.moving_s ?? movingSeconds(points, trip.start_time, trip.end_time ?? Date.now());
   const doc = new jsPDF();
   const font = useTurkishFont(doc);
 
@@ -42,7 +46,9 @@ export function generateTripPdfReport(trip) {
     body: [
       ['Başlangıç', formatDate(trip.start_time)],
       ['Bitiş', trip.end_time ? formatDate(trip.end_time) : 'Devam ediyor'],
-      ['Süre', formatDuration(trip.duration_s)],
+      ['Toplam süre (molalı)', formatDuration(trip.duration_s)],
+      ['Sürüş süresi (molasız)', formatDuration(movingS)],
+      ['Mola', formatDuration(Math.max(0, trip.duration_s - movingS))],
       ['Mesafe', `${trip.distance_km.toFixed(2)} km`],
       ['Ortalama Hız', `${trip.avg_speed_kmh.toFixed(1)} km/h`],
       ['Maksimum Hız', `${trip.max_speed_kmh.toFixed(1)} km/h`],
@@ -51,8 +57,18 @@ export function generateTripPdfReport(trip) {
     ],
     theme: 'striped',
     styles: { font },
-    headStyles: { fillColor: [255, 138, 61] },
+    headStyles: { fillColor: [255, 138, 61], textColor: [20, 17, 10] },
   });
+
+  if (points.length > 1) {
+    doc.addPage();
+    doc.setFontSize(13);
+    doc.setTextColor(0);
+    doc.text('Rota (renk hıza göre)', 14, 18);
+    doc.addImage(await renderRouteImage(points), 'JPEG', 14, 24, 182, 116.5);
+    doc.text('Hız grafiği (km/sa)', 14, 156);
+    doc.addImage(renderSpeedImage(points), 'JPEG', 14, 162, 182, 76.4);
+  }
 
   return doc.output('blob');
 }

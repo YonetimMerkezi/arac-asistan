@@ -19,10 +19,14 @@ import { logInfo, logWarn } from './logger.js';
 const SETTINGS_KEY = 'sda_gear_settings';
 const MODEL_KEY = 'sda_gear_model_v1';
 
-/** Devir ve hız bu süre (ms) içinde okunduysa aynı ana ait sayılır (tek tek okunduklarında da çalışsın diye geniş). */
-const PAIR_MS = 700;
+/**
+ * Devirden sonra hız bu süre (ms) içinde okunduysa ikisi eşleştirilir. Yavaş adaptör/araçta ve arka planda
+ * aralık 700 ms'yi aşıyor, eski dar sınır yüzünden vites hiç hesaplanmıyordu; hız artık devrin okunduğu ana
+ * oranlanarak (ara değer) bulunur.
+ */
+const PAIR_MS = 2500;
 /** Bu süre veri gelmezse vites gösterimi kapanır. */
-const INACTIVE_MS = 4000;
+const INACTIVE_MS = 8000;
 const SAVE_EVERY_MS = 30000;
 /** İki sesli öneri arası en az süre (art arda 2-3-4 geçişine yetişsin); aynı öneri uygulanmazsa bu kadar sonra yinelenir. */
 const MIN_GAP_MS = 2500;
@@ -65,6 +69,7 @@ const listeners = new Set();
 
 let sampleQueued = false;
 let lastSampleAt = 0;
+let lastSpeed = null;
 let lastSavedAt = 0;
 let speeds = [];
 let candidate = { key: '', since: 0 };
@@ -104,7 +109,7 @@ export async function initGearAdvisor() {
     logWarn('gear-advisor', 'Vites kaydı okunamadı, yeniden öğrenilecek', error);
   }
   onLiveDataChange((pid) => {
-    if (pid !== '0C' && pid !== '0D') return;
+    if (pid !== '0D') return; // devir hızdan hemen önce okunur: hız gelince ikisi de hazırdır
     // Birlikte okunan devir ve hız art arda, aynı anda gelir: ikisi de yazıldıktan sonra TEK ölçüm sayılır.
     if (sampleQueued) return;
     sampleQueued = true;
@@ -149,9 +154,16 @@ function onSample() {
   const rpmEntry = getLivePidValue('0C');
   const speedEntry = getLivePidValue('0D');
   const at = Date.now();
-  if (!rpmEntry || !speedEntry || Math.abs(rpmEntry.updatedAt - speedEntry.updatedAt) > PAIR_MS) return;
+  if (!rpmEntry || !speedEntry) return;
+  const previous = lastSpeed;
+  lastSpeed = { at: speedEntry.updatedAt, value: speedEntry.value };
+  const gapMs = speedEntry.updatedAt - rpmEntry.updatedAt;
+  if (Math.abs(gapMs) > PAIR_MS) return;
   const rpm = rpmEntry.value;
-  const speed = speedEntry.value;
+  let speed = speedEntry.value;
+  if (gapMs > 100 && previous && previous.at < rpmEntry.updatedAt && speedEntry.updatedAt - previous.at <= 2 * PAIR_MS) {
+    speed = previous.value + (speed - previous.value) * ((rpmEntry.updatedAt - previous.at) / (speedEntry.updatedAt - previous.at));
+  }
   lastSampleAt = at;
 
   const wasReady = model.ready;

@@ -16,6 +16,7 @@
  * ---------------------------------------------------------------------------
  */
 
+import { getState as getBluetoothState } from '../bluetooth/bluetooth-manager.js';
 import maplibregl from 'maplibre-gl';
 import { micButtonMarkup } from './voice-button.js';
 import { holdScreenAwake } from '../core/keep-awake.js';
@@ -494,7 +495,8 @@ function injectCss() {
 #ndv-mini #ndv-root,#ndv-mini #ndv-root.ndv-fullscreen{position:absolute;inset:0;z-index:0;display:block;width:100%!important;height:100%!important;padding:0!important}
 #ndv-mini #ndv-root>:not(#ndv-map-wrap){display:none!important}
 #ndv-mini #ndv-root #ndv-map-wrap{position:absolute;inset:0;width:100%;height:100%;min-height:0;border:0;border-radius:0;pointer-events:none}
-#ndv-mini #ndv-map-wrap>:not(#ndv-map,#ndv-top-info,#ndv-turn-card),#ndv-mini #ndv-lanes,#ndv-mini #ndv-gear-badge,#ndv-mini .maplibregl-control-container{display:none!important}
+#ndv-mini #ndv-map-wrap>:not(#ndv-map,#ndv-top-info,#ndv-turn-card,#ndv-gear-badge),#ndv-mini #ndv-lanes,#ndv-mini .maplibregl-control-container{display:none!important}
+#ndv-mini #ndv-root #ndv-gear-badge{top:auto;left:auto;right:3cqw;bottom:calc(3cqw + 38px)}
 #ndv-mini #ndv-root #ndv-turn-card{left:0;right:0;top:0;width:auto;max-width:none;box-sizing:border-box;gap:4cqw;padding:3cqw 4cqw;border-radius:0;background:#0e1118e8}
 #ndv-mini #ndv-root #ndv-turn-arrow{width:19cqw;height:19cqw;flex:0 0 19cqw;font-size:13cqw;border-radius:5cqw}
 #ndv-mini #ndv-root .ndv-turn-text strong{font-size:12cqw}
@@ -1519,7 +1521,7 @@ function renderGear({ active, ready, progress, gear, advice }) {
   // Sürüş sırasında rozet hiç kaybolmaz; araçtan veri gelmiyorsa bunu yazar.
   badge.style.display = (active || S.navActive) && isGearFeatureOn() ? 'flex' : 'none';
   setText('ndv-gear-val', active && ready && gear !== null ? String(gear) : '–');
-  setText('ndv-gear-note', !active ? 'veri yok' : !ready ? `öğreniyor %${Math.round(progress * 100)}` : advice ? `${advice.type === 'up' ? '▲' : '▼'} ${advice.gear}` : 'vites');
+  setText('ndv-gear-note', !active ? (getBluetoothState().status === 'connected' ? 'veri yok' : 'bağlantı yok') : !ready ? `öğreniyor %${Math.round(progress * 100)}` : advice ? `${advice.type === 'up' ? '▲' : '▼'} ${advice.gear}` : 'vites');
   badge.classList.toggle('up', advice?.type === 'up');
   badge.classList.toggle('down', advice?.type === 'down');
 }

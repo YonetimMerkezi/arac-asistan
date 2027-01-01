@@ -124,17 +124,30 @@ export async function deleteTrip(tripId) {
   await db.run('DELETE FROM trips WHERE id = ?', [tripId]);
 }
 
+/** Uygulama sürüş sırasında kapandıysa: yakın zamanda yarım kalmış, sürdürülebilecek yolculuk. */
+export async function findUnfinishedTrip(sinceUnixMs) {
+  const result = await getDb().query(
+    `SELECT t.id, MAX(p.recorded_at) AS last_at FROM trips t JOIN trip_points p ON p.trip_id = t.id
+     WHERE t.end_time IS NULL GROUP BY t.id HAVING last_at >= ? ORDER BY last_at DESC LIMIT 1`,
+    [sinceUnixMs],
+  );
+  const id = result.values?.[0]?.id;
+  return id == null ? null : getTripDetail(id);
+}
+
 /**
  * Sürüş sırasında uygulama kapatılmışsa (telefon kapandı, Android süreci sonlandırdı) yarım kalan yolculuğu son
  * GPS noktasının zamanıyla tamamlar; böylece kayıt silinmez.
  * @param {number} minKm - Bundan kısa yarım kayıtlar yolculuk sayılmaz.
+ * @param {number} [keepId] - Sürdürülmeyi bekleyen yolculuk.
  */
-export async function recoverUnfinishedTrips(minKm) {
+export async function recoverUnfinishedTrips(minKm, keepId = -1) {
   const db = getDb();
+  const last = '(SELECT MAX(recorded_at) FROM trip_points WHERE trip_id = trips.id)';
   await db.run(
-    `UPDATE trips SET end_time = (SELECT MAX(recorded_at) FROM trip_points WHERE trip_id = trips.id)
-     WHERE end_time IS NULL AND COALESCE(distance_km, 0) >= ?`,
-    [minKm],
+    `UPDATE trips SET end_time = ${last}, duration_s = (${last} - start_time) / 1000
+     WHERE end_time IS NULL AND id != ? AND COALESCE(distance_km, 0) >= ?`,
+    [keepId, minKm],
   );
 }
 
@@ -142,16 +155,14 @@ export async function recoverUnfinishedTrips(minKm) {
  * Önceki sürümlerden kalmış 0 km ve tamamlanmamış yolculukları temizler.
  * Yeni kayıt modeli hareket gerçekleşmeden trips satırı oluşturmadığı için
  * bu kayıtlar artık normal akışta yeniden oluşmaz.
+ * @param {number} [keepId]
  * @returns {Promise<void>}
  */
-export async function deleteInvalidTrips() {
+export async function deleteInvalidTrips(keepId = -1) {
   const db = getDb();
-  await db.run(
-    'DELETE FROM trip_points WHERE trip_id IN (SELECT id FROM trips WHERE end_time IS NULL OR COALESCE(distance_km, 0) < 0.01)',
-  );
-  await db.run(
-    'DELETE FROM trips WHERE end_time IS NULL OR COALESCE(distance_km, 0) < 0.01',
-  );
+  const invalid = '(end_time IS NULL OR COALESCE(distance_km, 0) < 0.01) AND id != ?';
+  await db.run(`DELETE FROM trip_points WHERE trip_id IN (SELECT id FROM trips WHERE ${invalid})`, [keepId]);
+  await db.run(`DELETE FROM trips WHERE ${invalid}`, [keepId]);
 }
 
 export async function sumDistanceSince(sinceUnixMs) {

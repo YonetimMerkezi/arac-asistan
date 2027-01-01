@@ -9,16 +9,18 @@
  * ---------------------------------------------------------------------------
  */
 
-import { listTrips, listTripsSince, getTripDetail, deleteTrip } from '../data/trip-repository.js';
+import { listTrips, listTripsSince, getTripDetail, deleteTrip, updateTripSummary } from '../data/trip-repository.js';
 import { getActiveTripStats } from '../trip/trip-recorder.js';
-import { onPosition } from '../core/gps-tracker.js';
 import { saveAndShareReport } from '../trip/file-export.js';
 import { onStateChange as onBluetoothStateChange } from '../bluetooth/bluetooth-manager.js';
 import { iconMarkup } from './icons.js';
 import { getUnits } from '../core/units-store.js';
 import { formatDistanceOrSpeed } from '../core/unit-conversion.js';
 import { logError, logWarn } from '../core/logger.js';
-import { SPEED_BANDS, colorForSpeed } from '../trip/speed-colors.js';
+import { SPEED_BANDS, speedGradientCss, SPEED_STOPS } from '../trip/speed-colors.js';
+import { drawSpeedRoute } from '../trip/route-layer.js';
+import { movingSeconds } from '../trip/trip-stats.js';
+import { mountLiveTrip, unmountLiveTrip } from './trip-live.js';
 import { completeTripRoute, completeOldTrips } from '../trip/trip-gap-filler.js';
 import { navigateTo, onViewChange } from '../core/view-router.js';
 
@@ -62,15 +64,6 @@ export function initTripView() {
     if (viewMode === 'list') renderList();
   });
 
-  // DÜZELTME: önceden ekran yalnızca yolculuk BİTİNCE (yukarıdaki olay)
-  // güncelleniyordu - sürüş SIRASINDA hiçbir ilerleme gösterilmiyordu.
-  // Artık her GPS güncellemesinde, EĞER liste ekranındaysak VE aktif bir
-  // yolculuk varsa, canlı kartın rakamları (tam yeniden çizim olmadan,
-  // titremeyi önlemek için) güncellenir.
-  onPosition((position) => {
-    if (viewMode !== 'list') return;
-    updateLiveTripCard(position);
-  });
 }
 
 /**
@@ -83,10 +76,18 @@ async function renderList() {
 
   const trips = await listTrips();
   if (viewMode !== 'list') return; // liste okunurken bir yolculuğun ayrıntısı açıldı
+  await fillMovingTimes(trips);
+  if (viewMode !== 'list') return;
   const activeStats = getActiveTripStats();
-  const liveCardHtml = activeStats ? buildLiveTripCardHtml(activeStats) : '';
+  const liveCardHtml = activeStats ? '<div data-live-trip></div>' : '';
+  unmountLiveTrip();
 
-  if (trips.length === 0 && !activeStats) {
+  if (trips.length === 0 && activeStats) {
+    container.innerHTML = liveCardHtml;
+    mountLiveTrip(container.querySelector('[data-live-trip]'), renderList);
+    return;
+  }
+  if (trips.length === 0) {
     container.innerHTML = '<div class="sg-hero"><p class="sg-hero__label">Yolculuklar</p><p class="sg-hero__note">Araca bağlandığınızda kayıt kendiliğinden başlar; rota, hız ve süre burada görünür.</p></div>';
     return;
   }
@@ -103,12 +104,14 @@ async function renderList() {
       <p class="sg-hero__value">${valueWithUnit(formatTripDistance(sum('distance_km'), 0))}</p>
       <div class="sg-facts">
         ${fact('Yolculuk', monthTrips.length)}
-        ${fact('Sürüş süresi', formatDuration(sum('duration_s')))}
+        ${fact('Sürüş (molasız)', formatDuration(monthTrips.reduce((t, x) => t + (x.moving_s ?? x.duration_s ?? 0), 0)))}
+        ${fact('Toplam (molalı)', formatDuration(sum('duration_s')))}
         ${fact('Yakıt maliyeti', sum('fuel_cost') > 0 ? `≈ ${Math.round(sum('fuel_cost')).toLocaleString('tr-TR')} ₺` : '—')}
       </div>
     </div>
     <button type="button" data-open-analysis class="sg-main sg-soft">${iconMarkup('analytics', { size: 20 })} Sürüş analizi ve puanı</button>
     <div data-trip-list></div>`;
+  if (activeStats) mountLiveTrip(container.querySelector('[data-live-trip]'), renderList);
   container.querySelector('[data-open-analysis]').addEventListener('click', () => navigateTo('ai'));
 
   // Günlere göre gruplanır.
@@ -125,8 +128,8 @@ async function renderList() {
       <div class="sg-list">${rows.map((trip) => `
         <div class="sg-row">
           <button type="button" class="sg-row__body" data-open-trip="${trip.id}">
-            <span class="sg-row__top"><span>${formatTripDistance(trip.distance_km)}</span><span>${formatDuration(trip.duration_s)}</span></span>
-            <span class="sg-row__sub" style="display:block;">${timeRange(trip)} · ort. ${formatTripSpeed(trip.avg_speed_kmh)}</span>
+            <span class="sg-row__top"><span>${formatTripDistance(trip.distance_km)}</span><span>${formatDuration(trip.moving_s ?? trip.duration_s)}</span></span>
+            <span class="sg-row__sub" style="display:block;">${timeRange(trip)} · toplam ${formatDuration(trip.duration_s)} · ort. ${formatTripSpeed(trip.avg_speed_kmh)}</span>
           </button>
           <button type="button" class="sg-icon sg-icon--danger" data-delete-trip="${trip.id}" aria-label="Yolculuğu sil">${iconMarkup('delete', { size: 20 })}</button>
         </div>`).join('')}
@@ -143,6 +146,22 @@ async function renderList() {
     const remove = event.target.closest('[data-delete-trip]');
     if (remove && await confirmDelete(Number(remove.dataset.deleteTrip))) renderList();
   });
+}
+
+/** Sürüş (molasız) süresi henüz hesaplanmamış eski yolculuklar için bir kez hesaplanıp saklanır. */
+async function fillMovingTimes(trips) {
+  for (const trip of trips) {
+    if (trip.moving_s != null) continue;
+    try {
+      const { points } = await getTripDetail(trip.id);
+      trip.moving_s = movingSeconds(points, trip.start_time, trip.end_time);
+      const hours = trip.moving_s / 3600;
+      if (hours > 0) trip.avg_speed_kmh = trip.distance_km / hours;
+      await updateTripSummary(trip.id, { moving_s: trip.moving_s, avg_speed_kmh: trip.avg_speed_kmh });
+    } catch (error) {
+      logWarn('trip-view', 'Sürüş süresi hesaplanamadı', error);
+    }
+  }
 }
 
 /** @returns {Promise<boolean>} Silindi mi */
@@ -180,52 +199,6 @@ function dayTitle(time) {
 }
 
 /**
- * @param {{startedAt: number, distanceKm: number, maxSpeedKmh: number}} stats
- * @returns {string}
- */
-function buildLiveTripCardHtml(stats) {
-  return `
-    <div class="sg-hero sg-live" data-live-card>
-      <p class="sg-hero__label">Yolculuk kaydediliyor</p>
-      <p class="sg-hero__value" data-live-distance>${valueWithUnit(formatTripDistance(stats.distanceKm))}</p>
-      <div class="sg-facts">
-        <div class="sg-fact"><span>Süre</span><strong data-live-duration>${formatDuration((Date.now() - stats.startedAt) / 1000)}</strong></div>
-        <div class="sg-fact"><span>Şu an</span><strong data-live-current-speed>--</strong></div>
-        <div class="sg-fact"><span>En yüksek</span><strong data-live-max-speed>${formatTripSpeed(stats.maxSpeedKmh)}</strong></div>
-      </div>
-    </div>
-  `;
-}
-
-/**
- * Canlı yolculuk kartının rakamlarını GPS akışına göre günceller - tam
- * yeniden çizim YAPMAZ (liste kaybolup titremesin diye), yalnızca ilgili
- * metin düğümlerini günceller.
- * @param {import('../core/gps-tracker.js').LivePosition} position
- */
-function updateLiveTripCard(position) {
-  const stats = getActiveTripStats();
-  const card = container?.querySelector('[data-live-card]');
-  if (!container) return;
-
-  if (!stats) {
-    if (card) renderList(); // Yolculuk bu arada bittiyse listeyi tazele.
-    return;
-  }
-  if (!card) return; // Kart henüz DOM'da değil (renderList henüz eklemedi) - sıradaki tikte tekrar denenir.
-
-  const distanceEl = container.querySelector('[data-live-distance]');
-  const durationEl = container.querySelector('[data-live-duration]');
-  const maxSpeedEl = container.querySelector('[data-live-max-speed]');
-  const currentSpeedEl = container.querySelector('[data-live-current-speed]');
-
-  if (distanceEl) distanceEl.innerHTML = valueWithUnit(formatTripDistance(stats.distanceKm));
-  if (durationEl) durationEl.textContent = formatDuration((Date.now() - stats.startedAt) / 1000);
-  if (maxSpeedEl) maxSpeedEl.textContent = formatTripSpeed(stats.maxSpeedKmh);
-  if (currentSpeedEl) currentSpeedEl.textContent = formatTripSpeed(position.speedKmh);
-}
-
-/**
  * Bir yolculuğun detayını (özet, grafik, dışa aktarma düğmeleri) gösterir.
  * @param {number} tripId
  */
@@ -235,6 +208,8 @@ async function renderDetail(tripId) {
   if (viewMode !== 'detail') return;
   const { trip, points } = await getTripDetail(tripId);
   if (!trip) return;
+  const movingS = trip.moving_s ?? movingSeconds(points, trip.start_time, trip.end_time ?? Date.now());
+  unmountLiveTrip();
 
   container.innerHTML = `
     <div class="sg-head">
@@ -246,7 +221,9 @@ async function renderDetail(tripId) {
       <p class="sg-hero__label">Mesafe</p>
       <p class="sg-hero__value">${valueWithUnit(formatTripDistance(trip.distance_km))}</p>
       <div class="sg-facts">
-        ${fact('Süre', formatDuration(trip.duration_s))}
+        ${fact('Sürüş (molasız)', formatDuration(movingS))}
+        ${fact('Toplam (molalı)', formatDuration(trip.duration_s))}
+        ${fact('Mola', formatDuration(Math.max(0, trip.duration_s - movingS)))}
         ${fact('Ortalama', formatTripSpeed(trip.avg_speed_kmh))}
         ${fact('En yüksek', formatTripSpeed(trip.max_speed_kmh))}
         ${trip.fuel_used_l > 0 ? fact('Yakıt', `${trip.fuel_used_l.toFixed(2).replace('.', ',')} L`) : ''}
@@ -256,8 +233,7 @@ async function renderDetail(tripId) {
     ${points.length > 1 ? `
     <div data-trip-map class="sg-map"></div>
     <div class="sg-legend">
-      ${SPEED_BANDS.map((b) => `<span><i style="background:${b.color};"></i>${b.label}</span>`).join('')}
-      <span>km/sa</span>
+      ${speedScaleMarkup()}
       ${points.some((p) => p.estimated) ? '<span style="flex-basis:100%;">Kesik çizgi: konum alınamadı, kara yolundan tamamlandı.</span>' : ''}
     </div>
     <p class="sg-title">Hız grafiği<small>Dokunun, yeri haritada görünsün</small></p>
@@ -295,7 +271,7 @@ async function renderDetail(tripId) {
   container.querySelector('[data-export="pdf"]')?.addEventListener('click', async () => {
     try {
       const { generateTripPdfReport } = await import('../trip/trip-report-pdf.js');
-      const blob = generateTripPdfReport(trip);
+      const blob = await generateTripPdfReport({ ...trip, moving_s: movingS }, points);
       if (!await saveAndShareReport(blob, `yolculuk-${trip.id}.pdf`)) alert('Rapor paylaşılamadı.');
     } catch (error) {
       logError('trip-view', 'PDF raporu oluşturulamadı', error);
@@ -306,13 +282,19 @@ async function renderDetail(tripId) {
   container.querySelector('[data-export="excel"]')?.addEventListener('click', async () => {
     try {
       const { generateTripExcelReport } = await import('../trip/trip-report-excel.js');
-      const blob = generateTripExcelReport(trip, points);
+      const blob = generateTripExcelReport({ ...trip, moving_s: movingS }, points);
       if (!await saveAndShareReport(blob, `yolculuk-${trip.id}.xlsx`)) alert('Rapor paylaşılamadı.');
     } catch (error) {
       logError('trip-view', 'Excel raporu oluşturulamadı', error);
       alert('Excel raporu oluşturulamadı. Lütfen tekrar deneyin.');
     }
   });
+}
+
+/** Yumuşak geçişli renk ölçeği. */
+function speedScaleMarkup() {
+  const top = SPEED_STOPS[SPEED_STOPS.length - 1][0];
+  return `<div class="sg-scale"><i style="background:${speedGradientCss()};"></i><div>${[0, 25, 50, 75, 100, 125].map((v) => `<span style="left:${(v / top) * 100}%">${v === top ? `${v}+` : v}</span>`).join('')}</div><small>km/sa</small></div>`;
 }
 
 /** Sürenin hız aralıklarına dağılımı; tahmini (GPS'siz) bölümler sayılmaz. */
@@ -349,28 +331,7 @@ async function renderTripRouteMap(mapEl, points) {
   tripMap = L.map(mapEl, { zoomControl: true });
   offlineTileLayer({ attribution: '© OpenStreetMap katkıda bulunanlar' }).addTo(tripMap);
 
-  // Hıza göre renkli çizgi; altındaki koyu kontur açık renkleri haritada okunur kılar. Aynı renkteki ardışık
-  // parçalar tek çizgide birleşir (uzun yolculukta binlerce katman olmasın).
-  const canvasRenderer = L.canvas({ padding: 0.3 });
-  L.polyline(points.map((p) => [p.latitude, p.longitude]), { color: '#14171c', weight: 9, opacity: 0.55, renderer: canvasRenderer }).addTo(tripMap);
-  let run = null;
-  const drawRun = () => {
-    if (!run) return;
-    L.polyline(run.path, {
-      color: run.color, weight: 5, opacity: 1, renderer: canvasRenderer, lineCap: 'butt', ...(run.estimated ? { dashArray: '8 6' } : {}),
-    }).addTo(tripMap);
-  };
-  for (let i = 1; i < points.length; i += 1) {
-    const [a, b] = [points[i - 1], points[i]];
-    const color = colorForSpeed(b.speed_kmh);
-    const estimated = Boolean(a.estimated || b.estimated);
-    if (!run || run.color !== color || run.estimated !== estimated) {
-      drawRun();
-      run = { color, estimated, path: [[a.latitude, a.longitude]] };
-    }
-    run.path.push([b.latitude, b.longitude]);
-  }
-  drawRun();
+  drawSpeedRoute(L, L.layerGroup().addTo(tripMap), points, L.canvas({ padding: 0.3 }));
 
   const flagIcon = (emoji) => L.divIcon({
     className: 'sda-trip-flag-marker',

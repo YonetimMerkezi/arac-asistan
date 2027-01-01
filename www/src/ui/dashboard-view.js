@@ -141,6 +141,8 @@ export function initDashboardView() {
   if (getBluetoothState().status === 'connected') {
     void startPolling();
   }
+  setInterval(ensurePolling, 5000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') ensurePolling(); });
 }
 
 /** Vites kartı: öneri varken yanıp söner ve hedef vitesi gösterir. */
@@ -461,12 +463,29 @@ function applySupportedPidVisibility() {
  * güncel widget listesi tekrar okunur - kullanıcı düzenleme yaparken
  * döngü otomatik uyum sağlar.
  */
+/** Okuma turunun son başladığı an: döngü takılırsa bekçi yenisini başlatır. */
+let loopAt = 0;
+const LOOP_STALL_MS = 30000;
+let idleSince = 0;
+
+/** Araç bağlıyken veri akışı durmuşsa (arka plandan dönüş, takılan döngü, yarım kalan araç el sıkışması) toparlar. */
+function ensurePolling() {
+  if (getBluetoothState().status !== 'connected') { idleSince = 0; return; }
+  if (!pollingActive || Date.now() - loopAt > LOOP_STALL_MS) void startPolling();
+  const status = getEcuStatus().status;
+  if (status !== 'idle') { idleSince = 0; return; }
+  idleSince ||= Date.now();
+  if (Date.now() - idleSince > 15000) { idleSince = 0; requestEcuRetry(); }
+}
+
 async function startPolling() {
   pollingActive = true;
   const generation = ++pollGeneration;
   const alive = () => pollingActive && generation === pollGeneration;
 
   while (alive()) {
+    loopAt = Date.now();
+    try {
     // ELM327 başlatma/araç el sıkışması sürerken PID sorgusu gönderme: AT komutlarının arasına
     // karışıp hem başlatmayı hem okumaları bozar.
     const ecuStatus = getEcuStatus().status;
@@ -538,8 +557,15 @@ async function startPolling() {
         logWarn('dashboard-view', `PID okunamadı: ${def.pid}`, error);
       }
     }
-    // Hiç değer gelmediyse (kontak kapalı / araç yanıtsız) adaptörü boşuna yormadan yavaşla.
-    await sleep(successes === 0 ? 1500 : POLL_INTERVAL_MS);
+    // Hiç değer gelmediyse (kontak kapalı / araç yanıtsız) adaptörü boşuna yormadan yavaşla. Arka planda
+    // Android zamanlayıcıları seyreltir (dakikada bire kadar): veri akıyorsa beklemeden sürülür, hızı adaptör belirler.
+    if (successes === 0) await sleep(1500);
+    else if (!document.hidden) await sleep(POLL_INTERVAL_MS);
+    } catch (error) {
+      // Beklenmedik bir hata döngüyü öldürmesin: gösterge ve vites bağlantı yenilenene dek duruyordu.
+      logWarn('dashboard-view', 'Okuma turu başarısız', error);
+      await sleep(1000);
+    }
   }
 }
 

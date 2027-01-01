@@ -10,6 +10,7 @@
  */
 
 import * as XLSX from 'xlsx';
+import { movingSeconds } from './trip-stats.js';
 
 /**
  * Bir yolculuk için Excel raporu oluşturur.
@@ -19,12 +20,15 @@ import * as XLSX from 'xlsx';
  */
 export function generateTripExcelReport(trip, points) {
   const workbook = XLSX.utils.book_new();
+  const movingS = trip.moving_s ?? movingSeconds(points, trip.start_time, trip.end_time ?? Date.now());
 
   const summarySheet = XLSX.utils.aoa_to_sheet([
     ['Alan', 'Değer'],
     ['Başlangıç', formatDate(trip.start_time)],
     ['Bitiş', trip.end_time ? formatDate(trip.end_time) : 'Devam ediyor'],
-    ['Süre (saniye)', trip.duration_s],
+    ['Toplam süre, molalı (saniye)', trip.duration_s],
+    ['Sürüş süresi, molasız (saniye)', movingS],
+    ['Mola (saniye)', Math.max(0, trip.duration_s - movingS)],
     ['Mesafe (km)', trip.distance_km],
     ['Ortalama Hız (km/h)', trip.avg_speed_kmh],
     ['Maksimum Hız (km/h)', trip.max_speed_kmh],
